@@ -119,12 +119,6 @@ class MenuArt:
         self._draw_floor_base(s)
         self._draw_grid_verticals(s)
 
-        # плавный переход от фона меню к иллюстрации слева
-        for i in range(90):
-            k = 1 - i / 90
-            pygame.draw.line(s, (*theme.BG, int(230 * k ** 1.5)),
-                             (i, 0), (i, h))
-
         # сканлайны — отдельная полупрозрачная плёнка поверх всего кадра
         self._scan = pygame.Surface(self.rect.size, pygame.SRCALPHA)
         for y in range(0, h, 4):

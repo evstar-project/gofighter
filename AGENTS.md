@@ -21,7 +21,7 @@ python -m gofighter                                  # запуск прилож
 | `src/gofighter/engine/game.py` | `Game`: легальность, ко, подсчёт, `undo`, результат |
 | `src/gofighter/bot/heuristics.py` | 1-плиевая оценка ходов, уровни — шум и ширина выбора |
 | `src/gofighter/net/p2p.py` | WebRTC: offer/answer коды, `Peer` с поздним биндингом, `NetThread` |
-| `src/gofighter/ui/` | pygame-сцены в общем неон-стиле: `menu`, `game_scene`, `net_scene`, `menu_art` (неон-примитивы: арт меню, доска, камни, иконка), `widgets`, `theme`, `app` |
+| `src/gofighter/ui/` | pygame-сцены в общем неон-стиле: `menu`, `game_scene`, `net_scene`, `menu_art` (неон-примитивы: арт меню, доска, камни, иконка), `chiptune` (8-битная тема, синтез в коде), `widgets`, `theme`, `app` |
 | `src/gofighter/sgf.py` | SGF без варииаций — ровно то, что пишем сами + простые чужие файлы |
 | `src/gofighter/timer.py` | часы с японским бёёми |
 | `tests/` | pytest; `test_engine.py` — лучшая документация правил |
@@ -43,6 +43,14 @@ python -m gofighter                                  # запуск прилож
 - В сетевой игре хост = чёрные и его настройки доски решают; сообщение
   `setup` уходит первым. Протокол сообщений — dict'ы `{"t": ..., ...}`.
 - Бот — осознанно без поиска вглубь; уровни = `noise` + `top` в `LEVELS`.
+- Настройки меню персистентны: JSON в `XDG_CONFIG_HOME/gofighter`
+  (`APPDATA\gofighter` на Windows); пишется в `MenuScene._build` на каждое
+  изменение, читается в `__init__` — переживает возврат из игры и перезапуск.
+- Музыка главного меню — собственная 8-битная тема, синтезируется в коде
+  (`ui/chiptune.py`, Am–F–C–G), внешних аудио-ассетов нет. Играет только
+  в меню; звук идёт через `pygame._sdl2.audio` (mixer в этом билде pygame
+  отсутствует — подсистему поднимаем `init_subsystem(INIT_AUDIO)`,
+  PCM стримим pull-колбэком), без аудиоустройства тихо отключается.
 
 ## Известные костыли (зачем они — см. git-историю/README)
 

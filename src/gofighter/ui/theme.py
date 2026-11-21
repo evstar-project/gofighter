@@ -9,8 +9,8 @@ import os
 
 import pygame
 
-WINDOW_W = 1120
-WINDOW_H = 800
+WINDOW_W = 1252
+WINDOW_H = 720
 PANEL_W = 320
 
 
