@@ -21,7 +21,7 @@ python -m gofighter                                  # запуск прилож
 | `src/gofighter/engine/game.py` | `Game`: легальность, ко, подсчёт, `undo`, результат |
 | `src/gofighter/bot/heuristics.py` | 1-плиевая оценка ходов, уровни — шум и ширина выбора |
 | `src/gofighter/net/p2p.py` | WebRTC: offer/answer коды, `Peer` с поздним биндингом, `NetThread` |
-| `src/gofighter/ui/` | pygame-сцены: `menu`, `game_scene`, `net_scene`, `widgets`, `theme` |
+| `src/gofighter/ui/` | pygame-сцены в общем неон-стиле: `menu`, `game_scene`, `net_scene`, `menu_art` (неон-примитивы: арт меню, доска, камни, иконка), `widgets`, `theme`, `app` |
 | `src/gofighter/sgf.py` | SGF без варииаций — ровно то, что пишем сами + простые чужие файлы |
 | `src/gofighter/timer.py` | часы с японским бёёми |
 | `tests/` | pytest; `test_engine.py` — лучшая документация правил |

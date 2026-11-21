@@ -55,6 +55,16 @@ class NetSetupScene:
         elif self.state == "no_aiortc":
             self.buttons = [Button((cx - 120, 380, 240, 44), "Назад", 20)]
 
+    def _relayout(self) -> None:
+        """Пересчитать геометрию после смены логического размера окна."""
+        cx = theme.WINDOW_W // 2
+        self.code_display = TextArea((cx - 330, 240, 660, 150),
+                                     text=self.code_display.text,
+                                     readonly=True)
+        self.code_input = TextArea((cx - 330, 430, 660, 110),
+                                   text=self.code_input.text)
+        self._build()
+
     def _set_state(self, state: str, status: str = "") -> None:
         self.state = state
         self.status = status
@@ -183,14 +193,14 @@ class NetSetupScene:
     def draw(self, surf) -> None:
         surf.fill(theme.BG)
         cx = theme.WINDOW_W // 2
-        theme.draw_text(surf, "СЕТЕВАЯ ИГРА", (cx, 90), 44, theme.ACCENT, bold=True, center=True)
+        theme.draw_text(surf, "СЕТЕВАЯ ИГРА", (cx, 90), 44, theme.NEON_AMBER, bold=True, center=True)
         theme.draw_text(surf, "P2P без серверов: коды пересылаются вами сами",
                         (cx, 140), 20, theme.TEXT_DIM, center=True)
         if self.state == "no_aiortc":
             theme.draw_text(surf, "Для сетевой игры нужен aiortc:",
                             (cx, 250), 20, theme.TEXT, center=True)
             theme.draw_text(surf, "pip install gofighter[net]",
-                            (cx, 285), 20, theme.ACCENT, center=True)
+                            (cx, 285), 20, theme.NEON_AMBER, center=True)
         elif self.state == "guest_offer":
             theme.draw_text(surf, "Код предложения друга:",
                             (cx - 330, 410), 18, theme.TEXT_DIM)

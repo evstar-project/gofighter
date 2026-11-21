@@ -13,6 +13,15 @@ WINDOW_W = 1120
 WINDOW_H = 800
 PANEL_W = 320
 
+
+def set_window_size(w: int, h: int) -> None:
+    """Смена логического размера окна (полный экран под 16:9 / 16:10).
+
+    Сцены пересчитывают геометрию через свой _relayout().
+    """
+    global WINDOW_W, WINDOW_H
+    WINDOW_W, WINDOW_H = w, h
+
 BG = (24, 26, 32)
 PANEL = (35, 38, 46)
 PANEL_LIGHT = (48, 52, 64)
@@ -24,6 +33,14 @@ ACCENT = (216, 170, 86)
 BOARD_WOOD = (222, 179, 113)
 BOARD_WOOD_DARK = (198, 154, 90)
 BOARD_LINE = (58, 42, 22)
+
+# Неоновая палитра главного меню (киберпанк) — игровые сцены её не используют.
+MENU_BG_TOP = (10, 8, 26)
+MENU_BG_BOTTOM = (34, 12, 46)
+MENU_PANEL = (18, 20, 34)
+NEON_CYAN = (0, 240, 255)
+NEON_MAGENTA = (255, 43, 214)
+NEON_AMBER = (255, 176, 66)
 
 STONE_BLACK = (30, 30, 34)
 STONE_WHITE = (240, 238, 232)
@@ -107,4 +124,22 @@ def draw_text(surf, text, pos, size=20, color=TEXT, bold=False, center=False):
     else:
         rect.topleft = pos
     surf.blit(img, rect)
+    return rect
+
+
+def draw_glow(surf, text, pos, size=20, color=NEON_CYAN, bold=True,
+              center=False):
+    """Неоновый текст: базовая копия + 8 полупрозрачных смещений вокруг."""
+    base = font(size, bold).render(str(text), True, color)
+    rect = base.get_rect()
+    if center:
+        rect.center = pos
+    else:
+        rect.topleft = pos
+    for dx, dy, a in ((3, 0, 70), (0, 3, 70), (-3, 0, 70), (0, -3, 70),
+                      (2, 2, 45), (-2, 2, 45), (2, -2, 45), (-2, -2, 45)):
+        ghost = base.copy()
+        ghost.set_alpha(a)
+        surf.blit(ghost, (rect.left + dx, rect.top + dy))
+    surf.blit(base, rect)
     return rect

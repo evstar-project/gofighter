@@ -1,4 +1,9 @@
-"""Игровая сцена: доска, панель, взаимодействие с игрой, ботом и сетью."""
+"""Игровая сцена: доска, панель, взаимодействие с игрой, ботом и сетью.
+
+Оформление — неон/киберпанк, как в меню: фон, рамка доски и сетка
+предвычисляются один раз, по кадру дорисовываются камни (кэш), hover
+и подсказка.
+"""
 
 from __future__ import annotations
 
@@ -13,7 +18,7 @@ from ..bot import choose_move, hint
 from ..engine.core import BLACK, WHITE, Point, other
 from ..engine.game import Game, IllegalMoveError
 from ..timer import MatchTimer
-from . import theme
+from . import menu_art, theme
 from .common import GameConfig
 from .widgets import Button
 
@@ -51,7 +56,20 @@ class GameScene:
         self.undo_prompt = False
         self.message = "Чёрные ходят"
         self.disconnected = False
+        self._relayout()
+
+    def _relayout(self) -> None:
+        """Пересчитать геометрию и кэши после смены размера окна."""
         self._build_buttons()
+        self._bg = self._make_background()
+        self._board_frame, self._board_static = self._make_board_static()
+        # паддинг на ореол (1.40 * r > body): крайние камни не клиппятся
+        self._stones_pad = int(0.65 * self._cell()) + 2
+        self._stones_key = None
+        self._stones_surf = pygame.Surface(
+            self._board_rect().inflate(self._stones_pad * 2,
+                                       self._stones_pad * 2).size,
+            pygame.SRCALPHA)
 
     # ------------------------------------------------------------- кнопки
 
@@ -76,24 +94,30 @@ class GameScene:
 
     def _board_rect(self) -> pygame.Rect:
         side = min(theme.WINDOW_H - 60, theme.WINDOW_W - theme.PANEL_W - 50)
-        return pygame.Rect(28, 30, side, side)
+        x = (theme.WINDOW_W - theme.PANEL_W - side) // 2
+        return pygame.Rect(x, 30, side, side)
 
     def _cell(self) -> float:
+        # cell = сторона/размер: с полем margin = cell/2 крайние камни
+        # целиком влезают в body и не задевают рамку
         rect = self._board_rect()
-        return rect.width / (self.game.size - 1)
+        return rect.width / self.game.size
+
+    def _margin(self) -> float:
+        return self._cell() / 2
 
     def _point_center(self, p: Point) -> tuple[float, float]:
         rect = self._board_rect()
         cell = self._cell()
-        return (rect.left + p.col * cell, rect.top + p.row * cell)
+        m = self._margin()
+        return (rect.left + m + p.col * cell, rect.top + m + p.row * cell)
 
     def _pixel_to_point(self, pos) -> Point | None:
         rect = self._board_rect()
-        if not rect.inflate(self._cell(), self._cell()).collidepoint(pos):
-            return None
         cell = self._cell()
-        col = round((pos[0] - rect.left) / cell)
-        row = round((pos[1] - rect.top) / cell)
+        m = self._margin()
+        col = round((pos[0] - rect.left - m) / cell)
+        row = round((pos[1] - rect.top - m) / cell)
         if not (0 <= row < self.game.size and 0 <= col < self.game.size):
             return None
         x, y = self._point_center(Point(row, col))
@@ -304,7 +328,7 @@ class GameScene:
     # ------------------------------------------------------------- отрисовка
 
     def draw(self, surf) -> None:
-        surf.fill(theme.BG)
+        surf.blit(self._bg, (0, 0))
         self._draw_board(surf)
         self._draw_panel(surf)
         if self.game.is_over:
@@ -312,72 +336,139 @@ class GameScene:
         if self.undo_prompt:
             self._draw_undo_prompt(surf)
 
-    def _draw_board(self, surf) -> None:
+    def _make_background(self) -> pygame.Surface:
+        w, h = theme.WINDOW_W, theme.WINDOW_H
+        surf = pygame.Surface((w, h))
+        menu_art.vgrad(surf, theme.MENU_BG_TOP, theme.MENU_BG_BOTTOM)
+        fx = pygame.Surface((w, h), pygame.SRCALPHA)
+        rng = random.Random(7)
+        for _ in range(70):
+            x, y = rng.uniform(0, w), rng.uniform(0, h)
+            c = theme.NEON_CYAN if rng.random() < 0.2 else (210, 216, 255)
+            pygame.draw.circle(fx, (*c, 120), (int(x), int(y)),
+                               rng.randint(1, 2))
+        for y in range(0, h, 4):  # сканлайны, как в меню
+            pygame.draw.line(fx, (0, 0, 0, 14), (0, y), (w, y))
+        surf.blit(fx, (0, 0))
+        return surf
+
+    def _make_board_static(self) -> tuple[pygame.Rect, pygame.Surface]:
+        """Рамка, сетка, хоси и координаты не меняются — рисуем один раз."""
         rect = self._board_rect()
         cell = self._cell()
-        pygame.draw.rect(surf, theme.BOARD_WOOD_DARK, rect.inflate(14, 14), border_radius=8)
-        pygame.draw.rect(surf, theme.BOARD_WOOD, rect, border_radius=4)
+        m = self._margin()
+        frame = pygame.Rect(rect.left - 16, rect.top - 16,
+                            rect.width + 16 + 30, rect.height + 16 + 30)
+        surf = pygame.Surface(frame.size, pygame.SRCALPHA)
+        body = rect.move(-frame.left, -frame.top)
+        grid = pygame.Rect(body.left + m, body.top + m,
+                           body.width - 2 * m, body.height - 2 * m)
+        for i in range(3):  # мягкое внешнее свечение, как у иконки
+            grow = 8 + i * 6
+            pygame.draw.rect(surf, (*theme.NEON_CYAN, 24 - i * 7),
+                             body.inflate(grow * 2, grow * 2), 2,
+                             border_radius=10 + grow)
+        pygame.draw.rect(surf, (11, 9, 26, 255), body, border_radius=8)
+        pygame.draw.rect(surf, (*theme.NEON_CYAN, 235), body, 2,
+                         border_radius=8)
+        shifted = body.move(5, 5)  # смещённая магента-тень, как в иконке
+        pygame.draw.rect(surf, (*theme.NEON_MAGENTA, 140), shifted, 1,
+                         border_radius=8)
         for i in range(self.game.size):
-            pos = rect.left + i * cell
-            pygame.draw.line(surf, theme.BOARD_LINE, (pos, rect.top), (pos, rect.bottom))
-            pos = rect.top + i * cell
-            pygame.draw.line(surf, theme.BOARD_LINE, (rect.left, pos), (rect.right, pos))
+            p = round(grid.left + i * cell)
+            q = round(grid.top + i * cell)
+            pygame.draw.line(surf, (*theme.NEON_CYAN, 110), (p, grid.top),
+                             (p, grid.bottom))
+            pygame.draw.line(surf, (*theme.NEON_CYAN, 110), (grid.left, q),
+                             (grid.right, q))
         for r, c in HOSHI.get(self.game.size, []):
-            pygame.draw.circle(surf, theme.BOARD_LINE,
-                               self._point_center(Point(r, c)), max(3, int(cell * 0.09)))
-        self._draw_coordinates(surf, rect, cell)
-        if self.hover and self.game.board.get(self.hover) == 0:
-            self._draw_stone(surf, self.hover, self.game.turn, alpha=110)
-        self._draw_stones(surf)
-        if self.hint_point:
-            x, y = self._point_center(self.hint_point)
-            pygame.draw.circle(surf, theme.HINT, (int(x), int(y)), int(cell * 0.46), 3)
-
-    def _draw_coordinates(self, surf, rect, cell) -> None:
+            x, y = self._point_center(Point(r, c))
+            pygame.draw.circle(surf, (*theme.NEON_AMBER, 220),
+                               (round(x - frame.left), round(y - frame.top)),
+                               max(3, int(cell * 0.09)))
         f = theme.font(14)
-        size = self.game.size
-        for i in range(size):
-            img = f.render(COORD_LETTERS[i], True, theme.BOARD_LINE)
-            surf.blit(img, img.get_rect(center=(rect.left + i * cell, rect.bottom + 16)))
-            img = f.render(str(size - i), True, theme.BOARD_LINE)
-            surf.blit(img, img.get_rect(center=(rect.right + 16, rect.top + i * cell)))
+        dim = (116, 140, 168)
+        for i in range(self.game.size):
+            img = f.render(COORD_LETTERS[i], True, dim)
+            surf.blit(img, img.get_rect(center=(grid.left + i * cell,
+                                                body.bottom + 15)))
+            img = f.render(str(self.game.size - i), True, dim)
+            surf.blit(img, img.get_rect(center=(body.right + 15,
+                                                grid.top + i * cell)))
+        return frame, surf
 
-    def _draw_stones(self, surf) -> None:
-        board = self.game.board
-        for idx, value in enumerate(board.cells):
-            if value:
-                self._draw_stone(surf, board.point(idx), value)
+    def _draw_board(self, surf) -> None:
+        surf.blit(self._board_static, self._board_frame.topleft)
+        cell = self._cell()
+        self._draw_stones(surf)
         if self.game.records:
             last = self.game.records[-1]
             if last.point is not None:
                 x, y = self._point_center(last.point)
-                color = (255, 255, 255) if last.color == BLACK else (40, 40, 44)
-                pygame.draw.circle(surf, color, (int(x), int(y)), max(3, int(self._cell() * 0.12)))
+                r = max(3, int(cell * 0.12))
+                pygame.draw.circle(surf, theme.NEON_AMBER, (int(x), int(y)), r)
+                pygame.draw.circle(surf, (30, 18, 6), (int(x), int(y)), r, 1)
+        if self.hint_point:
+            x, y = self._point_center(self.hint_point)
+            pygame.draw.circle(surf, theme.NEON_AMBER, (int(x), int(y)),
+                               int(cell * 0.46), 3)
+        if self.hover and self.game.board.get(self.hover) == 0:
+            self._draw_hover(surf)
 
-    def _draw_stone(self, surf, point: Point, color: int, alpha: int = 255) -> None:
-        x, y = self._point_center(point)
-        radius = int(self._cell() * 0.46)
-        img = pygame.Surface((radius * 2 + 4, radius * 2 + 4), pygame.SRCALPHA)
-        base = theme.STONE_BLACK if color == BLACK else theme.STONE_WHITE
-        pygame.draw.circle(img, (*base, alpha), (radius + 2, radius + 2), radius)
-        edge = (12, 12, 14) if color == BLACK else (180, 178, 172)
-        pygame.draw.circle(img, (*edge, alpha), (radius + 2, radius + 2), radius, 1)
-        hl = (70, 70, 78) if color == BLACK else (255, 255, 255)
-        pygame.draw.circle(img, (*hl, alpha),
-                           (radius + 2 - radius // 3, radius + 2 - radius // 3),
-                           max(2, radius // 3))
-        surf.blit(img, (int(x) - radius - 2, int(y) - radius - 2))
+    def _draw_hover(self, surf) -> None:
+        x, y = self._point_center(self.hover)
+        glow = theme.NEON_CYAN if self.game.turn == BLACK \
+            else theme.NEON_MAGENTA
+        r = int(self._cell() * 0.46)
+        img = pygame.Surface((r * 2 + 4, r * 2 + 4), pygame.SRCALPHA)
+        pygame.draw.circle(img, (*glow, 60), (r + 2, r + 2), r)
+        pygame.draw.circle(img, (*glow, 170), (r + 2, r + 2), r, 2)
+        surf.blit(img, (int(x) - r - 2, int(y) - r - 2))
+
+    def _draw_stones(self, surf) -> None:
+        # доска меняется только после хода — кэшируем, неон не бесплатен
+        key = tuple(self.game.board.cells)
+        if key != self._stones_key:
+            self._stones_key = key
+            self._stones_surf.fill((0, 0, 0, 0))
+            rect = self._board_rect()
+            pad = self._stones_pad
+            cell = self._cell()
+            board = self.game.board
+            stones = []
+            for idx, value in enumerate(board.cells):
+                if value:
+                    x, y = self._point_center(board.point(idx))
+                    stones.append((x - rect.left + pad, y - rect.top + pad,
+                                   value))
+            # сначала все ореолы, затем все тела — иначе ореол позднего
+            # камня наезжает на тело соседа
+            for x, y, value in stones:
+                menu_art.draw_stone_glow(self._stones_surf, x, y,
+                                         cell * 0.46,
+                                         0 if value == BLACK else 1, 46)
+            for x, y, value in stones:
+                menu_art.draw_stone_body(self._stones_surf, x, y,
+                                         cell * 0.46,
+                                         0 if value == BLACK else 1)
+        rect = self._board_rect()
+        surf.blit(self._stones_surf,
+                  (rect.left - self._stones_pad, rect.top - self._stones_pad))
 
     def _draw_panel(self, surf) -> None:
         x = theme.WINDOW_W - theme.PANEL_W
-        pygame.draw.rect(surf, theme.PANEL, (x, 0, theme.PANEL_W, theme.WINDOW_H))
-        pygame.draw.line(surf, theme.BORDER, (x, 0), (x, theme.WINDOW_H))
+        pygame.draw.rect(surf, theme.MENU_PANEL,
+                         (x, 0, theme.PANEL_W, theme.WINDOW_H))
+        pygame.draw.line(surf, theme.NEON_CYAN, (x + 1, 0),
+                         (x + 1, theme.WINDOW_H), 2)
+        pygame.draw.line(surf, (10, 40, 46), (x + 3, 0),
+                         (x + 3, theme.WINDOW_H))
         cx = x + theme.PANEL_W // 2
         theme.draw_text(surf, f"{self.game.size}×{self.game.size}, коми {self.game.komi:g}",
                         (cx, 22), 19, theme.TEXT_DIM, center=True)
         self._draw_player_card(surf, BLACK, (x + 20, 56, theme.PANEL_W - 40, 88))
         self._draw_player_card(surf, WHITE, (x + 20, 152, theme.PANEL_W - 40, 88))
-        status_color = theme.TEXT if not self.game.is_over else theme.ACCENT
+        status_color = theme.TEXT if not self.game.is_over else theme.NEON_AMBER
         theme.draw_text(surf, self.message, (cx, 256), 18, status_color, center=True)
         self.buttons["save"].set_enabled(bool(self.game.records))
         self.buttons["resign"].set_enabled(not self.game.is_over)
@@ -394,19 +485,24 @@ class GameScene:
 
     def _draw_player_card(self, surf, color, rect) -> None:
         rect = pygame.Rect(rect)
-        pygame.draw.rect(surf, theme.PANEL_LIGHT, rect, border_radius=8)
-        if self.game.turn == color and not self.game.is_over:
-            pygame.draw.rect(surf, theme.ACCENT, rect, 2, border_radius=8)
+        active = self.game.turn == color and not self.game.is_over
+        glow = theme.NEON_CYAN if color == BLACK else theme.NEON_MAGENTA
+        pygame.draw.rect(surf, (26, 29, 48) if active else (14, 16, 30),
+                         rect, border_radius=10)
+        if active:
+            pygame.draw.rect(surf, glow, rect, 2, border_radius=10)
+        else:
+            pygame.draw.rect(surf, theme.BORDER, rect, 1, border_radius=10)
         name = self.config.black_name if color == BLACK else self.config.white_name
         theme.draw_text(surf, name, (rect.left + 46, rect.top + 12), 20, theme.TEXT)
-        stone_color = theme.STONE_BLACK if color == BLACK else theme.STONE_WHITE
-        pygame.draw.circle(surf, stone_color, (rect.left + 24, rect.top + 24), 12)
-        pygame.draw.circle(surf, (120, 120, 126), (rect.left + 24, rect.top + 24), 12, 1)
+        menu_art.draw_stone(surf, rect.left + 24, rect.top + 26, 12,
+                            0 if color == BLACK else 1,
+                            glow_alpha=40 if active else 0)
         theme.draw_text(surf, f"Снято: {self.game.captures[color]}",
                         (rect.left + 46, rect.top + 46), 17, theme.TEXT_DIM)
         if self.timer:
             clock = self.timer.clocks[color]
-            tcolor = theme.BAD if clock.in_byo_yomi else theme.TEXT
+            tcolor = theme.NEON_AMBER if clock.in_byo_yomi else theme.TEXT
             img = theme.font(22, True).render(clock.format(), True, tcolor)
             surf.blit(img, img.get_rect(topright=(rect.right - 14, rect.top + 12)))
 
@@ -426,14 +522,15 @@ class GameScene:
         rect = pygame.Rect(0, 0, w, h)
         rect.center = (theme.WINDOW_W // 2 - 60, theme.WINDOW_H // 2)
         overlay = pygame.Surface((theme.WINDOW_W, theme.WINDOW_H), pygame.SRCALPHA)
-        overlay.fill((0, 0, 0, 160))
+        overlay.fill((4, 6, 14, 170))
         surf.blit(overlay, (0, 0))
-        pygame.draw.rect(surf, theme.PANEL, rect, border_radius=12)
-        pygame.draw.rect(surf, theme.ACCENT, rect, 2, border_radius=12)
-        theme.draw_text(surf, "Партия завершена", (rect.centerx, rect.top + 40),
-                        26, theme.TEXT, bold=True, center=True)
-        theme.draw_text(surf, self._result_text(), (rect.centerx, rect.top + 86),
-                        24, theme.ACCENT, center=True)
+        pygame.draw.rect(surf, theme.MENU_PANEL, rect, border_radius=12)
+        pygame.draw.rect(surf, theme.NEON_CYAN, rect, 2, border_radius=12)
+        theme.draw_glow(surf, "Партия завершена",
+                        (rect.centerx, rect.top + 40), 26, theme.NEON_CYAN,
+                        center=True)
+        theme.draw_text(surf, self._result_text(), (rect.centerx, rect.top + 92),
+                        24, theme.NEON_AMBER, center=True)
         if self.game.result and "+" in self.game.result and "R" not in self.game.result \
                 and "T" not in self.game.result:
             scores = self.game.score()
@@ -450,8 +547,8 @@ class GameScene:
         w, h = 440, 190
         rect = pygame.Rect(0, 0, w, h)
         rect.center = (theme.WINDOW_W // 2 - 60, theme.WINDOW_H // 2)
-        pygame.draw.rect(surf, theme.PANEL, rect, border_radius=12)
-        pygame.draw.rect(surf, theme.ACCENT, rect, 2, border_radius=12)
+        pygame.draw.rect(surf, theme.MENU_PANEL, rect, border_radius=12)
+        pygame.draw.rect(surf, theme.NEON_CYAN, rect, 2, border_radius=12)
         theme.draw_text(surf, "Соперник просит отменить ход.",
                         (rect.centerx, rect.top + 46), 21, theme.TEXT, center=True)
         theme.draw_text(surf, "Принять?",
