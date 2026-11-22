@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import random
 from datetime import datetime
-from pathlib import Path
 
 import pygame
 
@@ -19,7 +18,7 @@ from ..engine.core import BLACK, WHITE, Point, other
 from ..engine.game import Game, IllegalMoveError
 from ..timer import MatchTimer
 from . import menu_art, theme
-from .common import GameConfig
+from .common import SAVES_DIR, GameConfig
 from .widgets import Button
 
 HOSHI = {
@@ -28,11 +27,11 @@ HOSHI = {
     19: [(r, c) for r in (3, 9, 15) for c in (3, 9, 15)],
 }
 COORD_LETTERS = "ABCDEFGHJKLMNOPQRST"
-SAVES_DIR = Path("saves")
 
 
 class GameScene:
-    def __init__(self, config: GameConfig, peer=None, net_role: str | None = None):
+    def __init__(self, config: GameConfig, peer=None, net_role: str | None = None,
+                 loaded: sgf.SgfGame | None = None):
         self.config = config
         self.game = Game(config.size, config.komi)
         self.peer = peer
@@ -56,7 +55,31 @@ class GameScene:
         self.undo_prompt = False
         self.message = "Чёрные ходят"
         self.disconnected = False
+        if loaded is not None:
+            self._apply_loaded(loaded)
         self._relayout()
+
+    def _apply_loaded(self, loaded: sgf.SgfGame) -> None:
+        """Продолжение сохранённой партии: за одним ПК, без часов.
+
+        Чей сейчас ход и позиция уже восстановлены sgf.load; SGF не хранит
+        настройки таймера и режима, поэтому партия продолжается как hotseat.
+        """
+        self.game = loaded.game
+        self.config.size = loaded.game.size
+        self.config.komi = loaded.game.komi
+        self.config.mode = "hotseat"
+        self.config.clock = None
+        self.timer = None
+        if loaded.black_name:
+            self.config.black_name = loaded.black_name
+        if loaded.white_name:
+            self.config.white_name = loaded.white_name
+        if loaded.result and not self.game.is_over:
+            # в файле зафиксирован итог (сдача/время), позиция не доиграна
+            self.game.is_over = True
+            self.game.result = loaded.result
+        self._update_status()
 
     def _relayout(self) -> None:
         """Пересчитать геометрию и кэши после смены размера окна."""

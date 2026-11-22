@@ -10,26 +10,30 @@ import json
 import math
 import os
 import random
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pygame
 
+from .. import sgf
 from ..engine.core import BLACK, WHITE
 from ..timer import ClockSettings
 from . import chiptune, menu_art, theme
-from .common import GameConfig
+from .common import SAVES_DIR, GameConfig
+from .i18n import tr
 
-TIMER_PRESETS = [
-    ("5 мин", ClockSettings(main_time=300, periods=3, period_time=30)),
-    ("10 мин", ClockSettings(main_time=600, periods=3, period_time=30)),
-    ("20 мин", ClockSettings(main_time=1200, periods=3, period_time=30)),
+# подписи берутся из i18n по этим ключам — здесь только наборы допустимых значений
+MODE_KEYS = ("bot", "hotseat", "net")
+DIFF_KEYS = ("easy", "medium", "hard")
+COLOR_KEYS = {BLACK: "color.black", WHITE: "color.white",
+              "random": "color.random"}
+TIMER_PRESETS = [  # (минуты, настройки часов) — единицы подписи из i18n
+    (5, ClockSettings(main_time=300, periods=3, period_time=30)),
+    (10, ClockSettings(main_time=600, periods=3, period_time=30)),
+    (20, ClockSettings(main_time=1200, periods=3, period_time=30)),
 ]
-
-MODE_NAMES = {"bot": "С роботом", "hotseat": "Два игрока", "net": "По сети"}
-DIFF_NAMES = {"easy": "Лёгкий", "medium": "Средний", "hard": "Сложный"}
-COLOR_NAMES = {BLACK: "Чёрные", WHITE: "Белые", "random": "Случайно"}
 
 SIDE_GAP = 28  # отступ от края окна до колонки и от колонки до линии
 MENU_X = SIDE_GAP
@@ -40,8 +44,13 @@ ITEM_GAP = 12
 DIVIDER_X = MENU_X + MENU_W + SIDE_GAP  # 512
 ART_X = DIVIDER_X + 2  # арт вплотную к линии — она замыкает границу фона
 FLYOUT_W = 300
+LOAD_ROW_W = 330  # строки панели загрузки шире: справа зона крестика удаления
 FLYOUT_ROW_H = 46
 OPTION = tuple[str, bool, Callable[[], None]]  # подпись, активна?, применить
+# прямоугольник строки, подпись, активна?, действие (None — строка выключена)
+FLYOUT_ROW = tuple[pygame.Rect, str, bool, Callable[[], None] | None]
+LOAD_NAME_RE = re.compile(r"go-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})\d{2}\.sgf")
+MAX_LOAD_ROWS = 10  # столько сохранений помещается в панель над кнопками
 
 
 def _config_dir() -> Path:
@@ -62,6 +71,8 @@ def load_settings() -> dict:
         "timer_on": True,
         "timer_preset": 1,
         "music_on": True,
+        "melody": 0,
+        "lang": "ru",
     }
     try:
         raw = json.loads((_config_dir() / "settings.json").read_text("utf-8"))
@@ -72,11 +83,11 @@ def load_settings() -> dict:
     settings = defaults | {k: raw[k] for k in defaults if k in raw}
     if settings["size"] not in (9, 13, 19):
         settings["size"] = defaults["size"]
-    if settings["mode"] not in MODE_NAMES:
+    if settings["mode"] not in MODE_KEYS:
         settings["mode"] = defaults["mode"]
-    if settings["difficulty"] not in DIFF_NAMES:
+    if settings["difficulty"] not in DIFF_KEYS:
         settings["difficulty"] = defaults["difficulty"]
-    if settings["player_color"] not in COLOR_NAMES:
+    if settings["player_color"] not in COLOR_KEYS:
         settings["player_color"] = defaults["player_color"]
     if not isinstance(settings["timer_on"], bool):
         settings["timer_on"] = defaults["timer_on"]
@@ -85,6 +96,11 @@ def load_settings() -> dict:
         settings["timer_preset"] = defaults["timer_preset"]
     if not isinstance(settings["music_on"], bool):
         settings["music_on"] = defaults["music_on"]
+    if not isinstance(settings["melody"], int) \
+            or not 0 <= settings["melody"] < chiptune.theme_count():
+        settings["melody"] = defaults["melody"]
+    if settings["lang"] not in ("ru", "en"):
+        settings["lang"] = defaults["lang"]
     return settings
 
 
@@ -97,6 +113,47 @@ def save_settings(settings: dict) -> None:
                         "utf-8")
     except OSError:
         pass
+
+
+def _save_label_date(path: Path) -> str:
+    """Дата и время из имени вида go-YYYYMMDD-HHMMSS.sgf → ДД.ММ.ГГ ЧЧ:ММ."""
+    m = LOAD_NAME_RE.fullmatch(path.name)
+    if not m:
+        return path.stem
+    y, mo, d, h, mi = m.groups()
+    return f"{d}.{mo}.{y[2:]} {h}:{mi}"
+
+
+def _draw_item_icon(surf: pygame.Surface, key: str,
+                    center: tuple[int, int], color) -> None:
+    """Неоновая пиктограмма пункта меню (~24px), рисуется примитивами pygame."""
+    ix, iy = center
+    if key == "size":  # мини-доска с хоси
+        rect = pygame.Rect(0, 0, 22, 22)
+        rect.center = (ix, iy)
+        pygame.draw.rect(surf, color, rect, 1, border_radius=3)
+        for k in (-1, 1):
+            pygame.draw.line(surf, color, (ix + k * 4, rect.top + 3),
+                             (ix + k * 4, rect.bottom - 3))
+            pygame.draw.line(surf, color, (rect.left + 3, iy + k * 4),
+                             (rect.right - 3, iy + k * 4))
+        pygame.draw.circle(surf, color, (ix, iy), 1)
+    elif key == "mode":  # геймпад
+        body = pygame.Rect(0, 0, 26, 14)
+        body.center = (ix, iy)
+        pygame.draw.rect(surf, color, body, 1, border_radius=7)
+        pygame.draw.line(surf, color, (ix - 9, iy), (ix - 5, iy), 2)
+        pygame.draw.line(surf, color, (ix - 7, iy - 2), (ix - 7, iy + 2), 2)
+        pygame.draw.circle(surf, color, (ix + 5, iy - 2), 1)
+        pygame.draw.circle(surf, color, (ix + 9, iy + 2), 1)
+    elif key == "difficulty":  # три растущих столбика уровня
+        for k, h in enumerate((8, 13, 18)):
+            bx = ix - 10 + k * 7
+            pygame.draw.line(surf, color, (bx, iy + 9), (bx, iy + 9 - h), 3)
+    elif key == "timer":  # циферблат со стрелками
+        pygame.draw.circle(surf, color, (ix, iy), 11, 1)
+        pygame.draw.line(surf, color, (ix, iy), (ix, iy - 7), 2)
+        pygame.draw.line(surf, color, (ix, iy), (ix + 5, iy + 3), 2)
 
 
 @dataclass
@@ -118,19 +175,24 @@ class MenuScene:
         self.timer_on = saved["timer_on"]
         self.timer_preset = saved["timer_preset"]
         self.music_on = saved["music_on"]
-        self.lang = "ru"  # заготовка переключателя языка (перевод не подключён)
+        self.melody = saved["melody"]
+        self.lang = saved["lang"]
         self.time = 0.0
         self.open_group: str | None = None
         self.fly_anim = 0.0  # 0..1, ход выезда панели настроек
         self.hover_item: str | None = None
         self.hover_option: int | None = None
+        self.hover_delete = False  # мышь над крестиком строки сохранения
         self.mouse: tuple[int, int] = (0, 0)
+        self.load_error: str | None = None  # сбой чтения сохранения
+        self._load_entries: list[tuple[Path, str]] | None = None  # ленивый кэш
         art_x = ART_X
         self.art = menu_art.MenuArt(
             pygame.Rect(art_x, 0, theme.WINDOW_W - art_x, theme.WINDOW_H)
         )
         self._build()
         chiptune.set_muted(not self.music_on)
+        chiptune.select_theme(self.melody)
         chiptune.play_theme()
 
     def on_leave(self) -> None:
@@ -142,14 +204,16 @@ class MenuScene:
         # любое изменение настройки проходит через _build — сохраняем здесь
         save_settings(self._settings_dict())
         specs: list[tuple[str, str, str]] = [
-            ("size", "Размер доски", f"{self.size}×{self.size}"),
-            ("mode", "Режим", MODE_NAMES[self.mode]),
+            ("size", tr(self.lang, "item.size"), f"{self.size}×{self.size}"),
+            ("mode", tr(self.lang, "item.mode"),
+             tr(self.lang, f"mode.{self.mode}")),
         ]
         if self.mode == "bot":
-            specs.append(("difficulty", "Сложность робота",
-                          DIFF_NAMES[self.difficulty]))
-            specs.append(("color", "Ваш цвет", COLOR_NAMES[self.player_color]))
-        specs.append(("timer", "Таймер", self._timer_text()))
+            specs.append(("difficulty", tr(self.lang, "item.difficulty"),
+                          tr(self.lang, f"diff.{self.difficulty}")))
+            specs.append(("color", tr(self.lang, "item.color"),
+                          tr(self.lang, COLOR_KEYS[self.player_color])))
+        specs.append(("timer", tr(self.lang, "item.timer"), self._timer_text()))
         self._items: list[_Item] = []
         y = ITEMS_Y
         for key, caption, value in specs:
@@ -159,16 +223,27 @@ class MenuScene:
             )
             y += ITEM_H + ITEM_GAP
         # кнопки прижаты к низу; отступ от края = отступ заголовка сверху (30)
-        gap = 18
+        gap = 12
         bottom = theme.WINDOW_H - 30
-        self.quit_rect = pygame.Rect(MENU_X, bottom - ITEM_H, MENU_W, ITEM_H)
-        self.start_rect = pygame.Rect(MENU_X, bottom - 2 * ITEM_H - gap,
-                                      MENU_W, ITEM_H)
-        # угол экрана: переключатель языка и кнопка музыки
+        load_w = ITEM_H  # Загрузить — квадратная кнопка-иконка
+        self.start_rect = pygame.Rect(MENU_X, bottom - ITEM_H,
+                                      MENU_W - load_w - gap, ITEM_H)
+        self.load_rect = pygame.Rect(self.start_rect.right + gap,
+                                     bottom - ITEM_H, load_w, ITEM_H)
+        # угол экрана: иконка выхода справа сверху; снизу справа в ряд —
+        # музыка, нота (мелодия) и язык; левее сразу за разделителем Alt+Enter
+        s = 44
+        self.quit_rect = pygame.Rect(theme.WINDOW_W - SIDE_GAP - s, 26, s, s)
         s = 36
         self.music_rect = pygame.Rect(theme.WINDOW_W - SIDE_GAP - s,
                                       theme.WINDOW_H - SIDE_GAP - s, s, s)
-        self.lang_rect = self.music_rect.move(-(s + 12), 0)
+        self.melody_rect = self.music_rect.move(-(s + 12), 0)
+        self.lang_rect = self.melody_rect.move(-(s + 12), 0)
+        # Alt+Enter: внизу сразу правее разделителя, в ряд с музыкой/языком
+        h = 36
+        w = 14 + 24 + 8 + theme.font(16).size("Alt+Enter")[0] + 14
+        self.fs_rect = pygame.Rect(DIVIDER_X + 20,
+                                   theme.WINDOW_H - SIDE_GAP - h, w, h)
 
     def _settings_dict(self) -> dict:
         return {
@@ -179,12 +254,19 @@ class MenuScene:
             "timer_on": self.timer_on,
             "timer_preset": self.timer_preset,
             "music_on": self.music_on,
+            "melody": self.melody,
+            "lang": self.lang,
         }
 
     def _timer_text(self) -> str:
         if not self.timer_on:
-            return "Выключен"
-        return f"Вкл · {TIMER_PRESETS[self.timer_preset][0]}"
+            return tr(self.lang, "timer.off")
+        preset = tr(self.lang, "timer.minutes",
+                    n=TIMER_PRESETS[self.timer_preset][0])
+        return tr(self.lang, "timer.on_preset", preset=preset)
+
+    def _preset_label(self, i: int) -> str:
+        return tr(self.lang, "timer.minutes", n=TIMER_PRESETS[i][0])
 
     def _relayout(self) -> None:
         """Пересчитать геометрию после смены логического размера окна."""
@@ -200,26 +282,27 @@ class MenuScene:
             return [(f"{s}×{s}", self.size == s,
                      lambda s=s: self._set("size", s)) for s in (9, 13, 19)]
         if g == "mode":
-            return [(MODE_NAMES[k], self.mode == k,
-                     lambda k=k: self._set("mode", k))
-                    for k in ("bot", "hotseat", "net")]
+            return [(tr(self.lang, f"mode.{k}"), self.mode == k,
+                     lambda k=k: self._set("mode", k)) for k in MODE_KEYS]
         if g == "difficulty":
-            return [(DIFF_NAMES[k], self.difficulty == k,
+            return [(tr(self.lang, f"diff.{k}"), self.difficulty == k,
                      lambda k=k: self._set("difficulty", k))
-                    for k in ("easy", "medium", "hard")]
+                    for k in DIFF_KEYS]
         if g == "color":
-            return [(COLOR_NAMES[k], self.player_color == k,
+            return [(tr(self.lang, COLOR_KEYS[k]), self.player_color == k,
                      lambda k=k: self._set("player_color", k))
                     for k in (BLACK, WHITE, "random")]
         if g == "timer":
             opts: list[OPTION] = [
-                ("Включён", self.timer_on, self._timer_enable),
-                ("Выключен", not self.timer_on, self._timer_disable),
+                (tr(self.lang, "timer.on"), self.timer_on, self._timer_enable),
+                (tr(self.lang, "timer.off"), not self.timer_on,
+                 self._timer_disable),
             ]
             opts += [
-                (f"{label} (3×30)", self.timer_on and self.timer_preset == i,
+                (f"{self._preset_label(i)} (3×30)",
+                 self.timer_on and self.timer_preset == i,
                  lambda i=i: self._timer_preset_set(i))
-                for i, (label, _) in enumerate(TIMER_PRESETS)
+                for i in range(len(TIMER_PRESETS))
             ]
             return opts
         return []
@@ -240,6 +323,50 @@ class MenuScene:
         self.timer_on = True
         self.timer_preset = i
         self._build()
+
+    # -------------------------------------------------------- загрузка партии
+
+    def _scan_saves(self) -> list[tuple[Path, str]]:
+        """Сохранённые партии (путь, подпись), новые первыми; ленивый кэш.
+
+        Битые файлы пропускаем: они не должны ломать панель загрузки.
+        """
+        if self._load_entries is None:
+            entries: list[tuple[Path, str]] = []
+            try:
+                paths = sorted(SAVES_DIR.glob("*.sgf"),
+                               key=lambda p: p.stat().st_mtime, reverse=True)
+            except OSError:
+                paths = []
+            for path in paths:
+                try:
+                    loaded = sgf.load(path)
+                except (OSError, ValueError, IndexError):
+                    continue
+                label = (f"{_save_label_date(path)} · "
+                         f"{loaded.game.size}×{loaded.game.size} · "
+                         f"{tr(self.lang, 'moves', n=len(loaded.game.records))}")
+                entries.append((path, label))
+            self._load_entries = entries
+        return self._load_entries
+
+    def _load_save(self, path: Path) -> None:
+        try:
+            loaded = sgf.load(path)
+        except (OSError, ValueError, IndexError):
+            self.load_error = tr(self.lang, "load_error")
+            self.open_group = None
+            return
+        from .game_scene import GameScene
+
+        config = GameConfig(
+            size=loaded.game.size,
+            komi=loaded.game.komi,
+            mode="hotseat",
+            black_name=loaded.black_name or "Чёрные",
+            white_name=loaded.white_name or "Белые",
+        )
+        self.next = GameScene(config, loaded=loaded)
 
     # ---------------------------------------------------------------- события
 
@@ -265,37 +392,111 @@ class MenuScene:
             None,
         )
         self.hover_option = None
+        self.hover_delete = False
         if self.open_group:
-            for idx, rect in enumerate(self._flyout_rows()):
+            for idx, (rect, _, _, _) in enumerate(self._flyout_rows()):
                 if rect.collidepoint(self.mouse):
                     self.hover_option = idx
+                    if self._is_save_row(idx):
+                        self.hover_delete = \
+                            self._row_del_rect(rect).collidepoint(self.mouse)
                     break
         self.start_hover = self.start_rect.collidepoint(self.mouse)
+        self.load_hover = self.load_rect.collidepoint(self.mouse)
         self.quit_hover = self.quit_rect.collidepoint(self.mouse)
         self.music_hover = self.music_rect.collidepoint(self.mouse)
+        self.melody_hover = self.melody_rect.collidepoint(self.mouse)
         self.lang_hover = self.lang_rect.collidepoint(self.mouse)
+        self.fs_hover = self.fs_rect.collidepoint(self.mouse)
 
-    def _flyout_anchor(self) -> _Item | None:
-        return next((i for i in self._items if i.key == self.open_group), None)
+    def _flyout_anchor_rect(self) -> pygame.Rect | None:
+        if self.open_group == "load":
+            return self.load_rect
+        anchor = next((i for i in self._items if i.key == self.open_group), None)
+        return anchor.rect if anchor else None
 
-    def _flyout_rows(self) -> list[pygame.Rect]:
-        anchor = self._flyout_anchor()
+    def _flyout_rows(self) -> list[FLYOUT_ROW]:
+        anchor = self._flyout_anchor_rect()
         if anchor is None:
             return []
         x = MENU_X + MENU_W + 20 - int((1 - self.fly_anim) * 26)
-        top = anchor.rect.top - 8
+        if self.open_group == "load":
+            return self._load_rows(anchor, x)
+        top = anchor.top - 8
         return [
-            pygame.Rect(x, top + 10 + i * FLYOUT_ROW_H,
-                        FLYOUT_W, FLYOUT_ROW_H)
-            for i in range(len(self._group_options()))
+            (pygame.Rect(x, top + 10 + i * FLYOUT_ROW_H,
+                         FLYOUT_W, FLYOUT_ROW_H), label, active, cb)
+            for i, (label, active, cb) in enumerate(self._group_options())
         ]
 
+    def _load_rows(self, anchor: pygame.Rect, x: int) -> list[FLYOUT_ROW]:
+        """Строки панели загрузки: от кнопки вверх, новые сохранения сверху."""
+        saves = self._scan_saves()
+        overflow = max(0, len(saves) - MAX_LOAD_ROWS)
+        saves = saves[:MAX_LOAD_ROWS]
+        if not saves:
+            rows: list[FLYOUT_ROW] = [  # нечего загружать — одна пустая строка
+                (pygame.Rect(x, anchor.top - 10 - FLYOUT_ROW_H,
+                             LOAD_ROW_W, FLYOUT_ROW_H),
+                 tr(self.lang, "no_saves"), False, None)
+            ]
+            return rows
+        rows = []
+        n = len(saves) + bool(overflow)
+        top = anchor.top - 10 - n * FLYOUT_ROW_H
+        for i, (path, label) in enumerate(saves):
+            rect = pygame.Rect(x, top + i * FLYOUT_ROW_H,
+                               LOAD_ROW_W, FLYOUT_ROW_H)
+            rows.append((rect, label, False, self._make_loader(path)))
+        if overflow:
+            rect = pygame.Rect(x, top + len(saves) * FLYOUT_ROW_H,
+                               LOAD_ROW_W, FLYOUT_ROW_H)
+            rows.append((rect, tr(self.lang, "more_saves", n=overflow),
+                         False, None))
+        return rows
+
+    def _make_loader(self, path: Path) -> Callable[[], None]:
+        return lambda: self._load_save(path)
+
+    def _is_save_row(self, idx: int) -> bool:
+        """Строка сохранения в панели загрузки (у неё есть крестик)."""
+        return self.open_group == "load" and idx < len(self._scan_saves())
+
+    def _row_del_rect(self, rect: pygame.Rect) -> pygame.Rect:
+        """Зона крестика удаления в правой части строки сохранения."""
+        return pygame.Rect(rect.right - 34, rect.top + 9, 26, 28)
+
+    def _delete_save(self, path: Path) -> None:
+        try:
+            path.unlink()
+        except OSError:
+            self.load_error = tr(self.lang, "del_error")
+            return
+        self._load_entries = None  # пересканировать при следующей отрисовке
+
     def _click(self, pos: tuple[int, int]) -> None:
+        self.load_error = None  # любой клик гасит старую ошибку загрузки
         if self.music_rect.collidepoint(pos):
             self._toggle_music()
             return
+        if self.melody_rect.collidepoint(pos):
+            self.melody = (self.melody + 1) % chiptune.theme_count()
+            chiptune.select_theme(self.melody)
+            self._build()  # _build заодно сохранит выбор мелодии
+            return
         if self.lang_rect.collidepoint(pos):
             self.lang = "en" if self.lang == "ru" else "ru"
+            self._build()  # пересобрать подписи; _build заодно сохранит язык
+            return
+        if self.fs_rect.collidepoint(pos):
+            # тот же путь, что и физический Alt+Enter: переключение делает
+            # только app.py, поэтому шлём ему синтетический KEYDOWN
+            pygame.event.post(pygame.event.Event(
+                pygame.KEYDOWN, {"key": pygame.K_RETURN,
+                                 "mod": pygame.KMOD_ALT}))
+            return
+        if self.quit_rect.collidepoint(pos):
+            self._quit()
             return
         for item in self._items:
             if item.rect.collidepoint(pos):
@@ -303,16 +504,23 @@ class MenuScene:
                 self.open_group = None if self.open_group == item.key else item.key
                 self.fly_anim = min(self.fly_anim, 0.35)
                 return
-        for idx, rect in enumerate(self._flyout_rows()):
+        for idx, (rect, _, _, cb) in enumerate(self._flyout_rows()):
             if rect.collidepoint(pos):
-                self._group_options()[idx][2]()
+                if cb is None:
+                    return  # выключенная строка — ничего не делает
+                if self._is_save_row(idx) \
+                        and self._row_del_rect(rect).collidepoint(pos):
+                    self._delete_save(self._scan_saves()[idx][0])
+                    return  # панель остаётся открытой — удобно чистить список
+                cb()
                 self.open_group = None
                 return
         if self.start_rect.collidepoint(pos):
             self._start()
             return
-        if self.quit_rect.collidepoint(pos):
-            self._quit()
+        if self.load_rect.collidepoint(pos):
+            self.open_group = None if self.open_group == "load" else "load"
+            self.fly_anim = min(self.fly_anim, 0.35)
             return
         self.open_group = None  # клик мимо — закрыть панель
 
@@ -358,9 +566,16 @@ class MenuScene:
         self._draw_divider(surf)
         self._draw_header(surf)
         self._draw_items(surf)
-        self._draw_start_quit(surf)
+        self._draw_play_button(surf)
+        self._draw_load_button(surf)
+        if self.load_error:
+            theme.draw_text(surf, self.load_error,
+                            (MENU_X, self.start_rect.top - 28), 16, theme.BAD)
         self._draw_music_button(surf)
+        self._draw_melody_button(surf)
         self._draw_lang_button(surf)
+        self._draw_quit_button(surf)
+        self._draw_fs_button(surf)
         if self.open_group and self.fly_anim > 0.0:
             self._draw_flyout(surf)
 
@@ -375,7 +590,7 @@ class MenuScene:
         pygame.draw.rect(surf, theme.NEON_CYAN,
                          (bar.left, bar.top, bar.width // 2, bar.height),
                          border_radius=2)
-        theme.draw_text(surf, "учитесь игре в Го",
+        theme.draw_text(surf, tr(self.lang, "subtitle"),
                         (MENU_X, rect.bottom + 30), 18, theme.TEXT_DIM)
 
     def _draw_items(self, surf) -> None:
@@ -388,8 +603,23 @@ class MenuScene:
             pygame.draw.rect(surf, fill, item.rect, border_radius=10)
             pygame.draw.rect(surf, border, item.rect, 1, border_radius=10)
             cy = item.rect.centery
+            icon_color = theme.NEON_CYAN if opened else (
+                theme.NEON_MAGENTA if hovered else theme.NEON_CYAN)
+            ix = item.rect.left + 32
+            if item.key == "color":
+                # камень выбранного цвета; «случайно» — пара камней рядом
+                if self.player_color == "random":
+                    menu_art.draw_stone(surf, ix - 7, cy, 7, 0)
+                    menu_art.draw_stone(surf, ix + 7, cy, 7, 1)
+                else:
+                    menu_art.draw_stone(
+                        surf, ix, cy, 11,
+                        0 if self.player_color == BLACK else 1,
+                        glow_alpha=40 if hovered else 0)
+            else:
+                _draw_item_icon(surf, item.key, (ix, cy), icon_color)
             img = theme.font(21).render(item.caption, True, theme.TEXT)
-            surf.blit(img, img.get_rect(left=item.rect.left + 20, centery=cy))
+            surf.blit(img, img.get_rect(left=item.rect.left + 52, centery=cy))
             value_color = theme.NEON_CYAN if opened else theme.TEXT_DIM
             img = theme.font(17).render(item.value, True, value_color)
             surf.blit(img, img.get_rect(right=item.rect.right - 20,
@@ -398,20 +628,72 @@ class MenuScene:
                 pygame.draw.circle(surf, theme.NEON_CYAN,
                                    (item.rect.right - 14, item.rect.top + 14), 3)
 
-    def _draw_start_quit(self, surf) -> None:
+    def _draw_play_button(self, surf) -> None:
         hovered = getattr(self, "start_hover", False)
         fill = (16, 44, 52) if hovered else (12, 26, 34)
         pygame.draw.rect(surf, fill, self.start_rect, border_radius=10)
         pygame.draw.rect(surf, theme.NEON_CYAN, self.start_rect, 2,
                          border_radius=10)
-        theme.draw_text(surf, "Начать партию", self.start_rect.center,
-                        26, theme.NEON_CYAN if hovered else theme.TEXT,
-                        bold=True, center=True)
-        q_fill = (34, 38, 56) if getattr(self, "quit_hover", False) else theme.MENU_PANEL
-        pygame.draw.rect(surf, q_fill, self.quit_rect, border_radius=10)
-        pygame.draw.rect(surf, theme.BORDER, self.quit_rect, 1, border_radius=10)
-        theme.draw_text(surf, "Выход", self.quit_rect.center,
-                        20, theme.TEXT, center=True)
+        color = theme.NEON_CYAN if hovered else theme.TEXT
+        label = tr(self.lang, "play")
+        f = theme.font(26, True)
+        icon_w, gap = 22, 12
+        gx = self.start_rect.centerx - (icon_w + gap + f.size(label)[0]) // 2
+        ix, iy = gx + icon_w // 2, self.start_rect.centery
+        if hovered:  # мягкий ореол вокруг треугольника
+            halo = pygame.Surface((self.start_rect.h,) * 2, pygame.SRCALPHA)
+            pygame.draw.circle(halo, (*theme.NEON_CYAN, 40),
+                               (halo.get_width() // 2,) * 2, 16)
+            pygame.draw.circle(halo, (*theme.NEON_CYAN, 22),
+                               (halo.get_width() // 2,) * 2, 22)
+            surf.blit(halo, (ix - halo.get_width() // 2,
+                             iy - halo.get_height() // 2))
+        pygame.draw.polygon(surf, color,
+                            [(ix - 6, iy - 10), (ix - 6, iy + 10),
+                             (ix + 11, iy)])
+        img = f.render(label, True, color)
+        surf.blit(img, img.get_rect(left=gx + icon_w + gap,
+                                    centery=self.start_rect.centery))
+
+    def _draw_load_button(self, surf) -> None:
+        hovered = getattr(self, "load_hover", False)
+        opened = self.open_group == "load"
+        rect = self.load_rect
+        if hovered or opened:
+            pygame.draw.rect(surf, (16, 44, 52), rect, border_radius=10)
+        border = theme.NEON_CYAN if (hovered or opened) else theme.BORDER
+        pygame.draw.rect(surf, border, rect, 1, border_radius=10)
+        color = theme.NEON_CYAN if (hovered or opened) else theme.TEXT_DIM
+        ix, iy = rect.center
+        # стрелка в лоток
+        pygame.draw.line(surf, color, (ix, iy - 13), (ix, iy - 4), 2)
+        pygame.draw.polygon(surf, color,
+                            [(ix - 7, iy - 8), (ix + 7, iy - 8), (ix, iy - 1)])
+        pygame.draw.line(surf, color, (ix - 12, iy + 3), (ix - 12, iy + 12), 2)
+        pygame.draw.line(surf, color, (ix - 12, iy + 12), (ix + 12, iy + 12), 2)
+        pygame.draw.line(surf, color, (ix + 12, iy + 3), (ix + 12, iy + 12), 2)
+
+    def _draw_quit_button(self, surf) -> None:
+        """Символ питания — неоновая магента; ореол и рамка при наведении."""
+        rect = self.quit_rect
+        hovered = getattr(self, "quit_hover", False)
+        if hovered:
+            pygame.draw.rect(surf, theme.MENU_PANEL, rect, border_radius=10)
+            pygame.draw.rect(surf, theme.NEON_MAGENTA, rect, 1,
+                             border_radius=10)
+            halo = pygame.Surface((rect.width + 20, rect.height + 20),
+                                  pygame.SRCALPHA)
+            cc = (halo.get_width() // 2, halo.get_height() // 2)
+            pygame.draw.circle(halo, (*theme.NEON_MAGENTA, 55), cc, 25)
+            pygame.draw.circle(halo, (*theme.NEON_MAGENTA, 25), cc, 31)
+            surf.blit(halo, (rect.centerx - cc[0], rect.centery - cc[1]))
+        cx, cy = rect.center
+        r = 11
+        color = theme.NEON_MAGENTA if hovered else (172, 84, 152)
+        # дуга с зазором сверху: 128°..52° против часовой (так вращает pygame)
+        pygame.draw.arc(surf, color, (cx - r, cy - r, 2 * r, 2 * r),
+                        math.radians(128), math.radians(52), 3)
+        pygame.draw.line(surf, color, (cx, cy - r - 4), (cx, cy), 3)
 
     def _draw_music_button(self, surf) -> None:
         """Динамик с волнами / перечёркнутый — переключатель темы.
@@ -442,6 +724,28 @@ class MenuScene:
             pygame.draw.line(surf, theme.NEON_MAGENTA,
                              (cx + 15, cy - 6), (cx + 5, cy + 6), 2)
 
+    def _draw_melody_button(self, surf) -> None:
+        """Нота — переключение мелодии темы (цикл по chiptune.THEMES).
+        Панель и рамка видны только при наведении — как у музыки и языка."""
+        rect = self.melody_rect
+        hovered = getattr(self, "melody_hover", False)
+        if hovered:
+            pygame.draw.rect(surf, theme.MENU_PANEL, rect, border_radius=9)
+            pygame.draw.rect(surf, theme.NEON_MAGENTA, rect, 1,
+                             border_radius=9)
+        color = theme.NEON_CYAN  # как у соседей в группе: Ru и динамик
+        cx, cy = rect.center
+        # восьмушка: головка, стебель и треугольный флажок вправо
+        pygame.draw.ellipse(surf, color, (cx - 10, cy + 1, 11, 8))
+        pygame.draw.line(surf, color, (cx + 1, cy + 4), (cx + 1, cy - 10), 2)
+        pygame.draw.polygon(surf, color,
+                            [(cx + 1, cy - 10), (cx + 11, cy - 7),
+                             (cx + 1, cy - 2)])
+        # номер выбранной мелодии — мелкий бейдж в углу
+        badge = theme.font(10, True).render(str(self.melody + 1), True, color)
+        surf.blit(badge, badge.get_rect(right=rect.right - 4,
+                                        bottom=rect.bottom - 3))
+
     def _draw_lang_button(self, surf) -> None:
         """Заготовка переключателя языка: по клику меняет Ru/En.
         Границы и подложка видны только при наведении."""
@@ -455,6 +759,30 @@ class MenuScene:
         theme.draw_text(surf, label, rect.center, 15, theme.NEON_CYAN,
                         bold=True, center=True)
 
+    def _draw_fs_button(self, surf) -> None:
+        """Alt+Enter: четыре уголка «во весь экран» + подсказка-комбинация.
+        Панель и рамка видны только при наведении — как у музыки и языка."""
+        hovered = getattr(self, "fs_hover", False)
+        rect = self.fs_rect
+        if hovered:
+            pygame.draw.rect(surf, theme.MENU_PANEL, rect, border_radius=9)
+            pygame.draw.rect(surf, theme.NEON_MAGENTA, rect, 1,
+                             border_radius=9)
+        color = theme.NEON_CYAN if hovered else theme.TEXT_DIM
+        label = "Alt+Enter"
+        f = theme.font(16)
+        icon_w, gap = 24, 8
+        gx = rect.centerx - (icon_w + gap + f.size(label)[0]) // 2
+        ix, iy = gx + icon_w // 2, rect.centery
+        # четыре уголка экрана: вершины снаружи, плечи внутрь
+        a = 6  # длина плеча уголка
+        for dx, dy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+            cx, cy = ix + dx * 9, iy + dy * 9
+            pygame.draw.line(surf, color, (cx, cy), (cx - dx * a, cy), 2)
+            pygame.draw.line(surf, color, (cx, cy), (cx, cy - dy * a), 2)
+        img = f.render(label, True, color)
+        surf.blit(img, img.get_rect(left=gx + icon_w + gap, centery=rect.centery))
+
     def _draw_divider(self, surf) -> None:
         h = theme.WINDOW_H
         strip = pygame.Surface((2, h), pygame.SRCALPHA)
@@ -463,7 +791,6 @@ class MenuScene:
         surf.blit(strip, (DIVIDER_X, 0))
 
     def _draw_flyout(self, surf) -> None:
-        options = self._group_options()
         rows = self._flyout_rows()
         if not rows:
             return
@@ -473,17 +800,17 @@ class MenuScene:
         surf.blit(dim, self.art.rect)
         # панель и пункты — на прозрачной поверхности, иначе альфа цветов
         # на обычном экране молча отбрасывается
-        panel = pygame.Rect(rows[0].left - 10, rows[0].top - 10,
-                            FLYOUT_W + 20,
+        panel = pygame.Rect(rows[0][0].left - 10, rows[0][0].top - 10,
+                            rows[0][0].width + 20,
                             FLYOUT_ROW_H * len(rows) + 20)
         overlay = pygame.Surface(panel.size, pygame.SRCALPHA)
         pygame.draw.rect(overlay, (*theme.MENU_PANEL, 250), overlay.get_rect(),
                          border_radius=12)
         pygame.draw.rect(overlay, (*theme.NEON_CYAN, 210), overlay.get_rect(),
                          1, border_radius=12)
-        for idx, ((label, active, _), rect) in enumerate(zip(options, rows)):
+        for idx, (rect, label, active, cb) in enumerate(rows):
             local = rect.move(-panel.left, -panel.top)
-            if idx == self.hover_option and not active:
+            if idx == self.hover_option and not active and cb is not None:
                 pygame.draw.rect(overlay, (255, 255, 255, 16), local,
                                  border_radius=8)
             if active:
@@ -491,11 +818,27 @@ class MenuScene:
                                  local.inflate(0, -6), border_radius=8)
                 pygame.draw.rect(overlay, (*theme.NEON_MAGENTA, 220),
                                  local.inflate(0, -6), 1, border_radius=8)
-            color = theme.TEXT if active else theme.TEXT_DIM
-            img = theme.font(19).render(label, True, color)
+            color = theme.TEXT if active else (
+                theme.TEXT_DIM if cb is not None else (100, 104, 118))
+            # английские подписи файлов длиннее русских — мельче шрифт
+            size = 17 if self.open_group == "load" else 19
+            img = theme.font(size).render(label, True, color)
             overlay.blit(img, img.get_rect(left=local.left + 16,
                                            centery=local.centery))
             if active:
                 pygame.draw.circle(overlay, theme.NEON_MAGENTA,
                                    (local.right - 16, local.centery), 4)
+            if self._is_save_row(idx):
+                self._draw_delete_cross(
+                    overlay, self._row_del_rect(local),
+                    idx == self.hover_option and self.hover_delete)
         surf.blit(overlay, panel)
+
+    def _draw_delete_cross(self, overlay: pygame.Surface, rect: pygame.Rect,
+                           hovered: bool) -> None:
+        """Крестик удаления сохранения: приглушённо-красный, яркий при hover."""
+        color = theme.NEON_MAGENTA if hovered else (160, 80, 80)
+        cx, cy = rect.center
+        r = 6
+        pygame.draw.line(overlay, color, (cx - r, cy - r), (cx + r, cy + r), 2)
+        pygame.draw.line(overlay, color, (cx + r, cy - r), (cx - r, cy + r), 2)

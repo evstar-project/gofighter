@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from ..engine.core import WHITE
 from ..timer import ClockSettings
+
+SAVES_DIR = Path("saves")  # относительно рабочего каталога, как и раньше
 
 
 @dataclass
