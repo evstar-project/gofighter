@@ -26,13 +26,27 @@ def _set_display(fullscreen: bool) -> pygame.Surface:
     if not fullscreen:
         theme.set_window_size(*_DEFAULT_SIZE)
         return pygame.display.set_mode(_DEFAULT_SIZE)
-    info = pygame.display.Info()
-    theme.set_window_size(*_fullscreen_size(info.current_w, info.current_h))
+    # Info() после set_mode возвращает размер окна, а не монитора —
+    # настоящее разрешение рабочего стола даёт get_desktop_sizes()
+    desktop_w, desktop_h = pygame.display.get_desktop_sizes()[0]
+    theme.set_window_size(*_fullscreen_size(desktop_w, desktop_h))
     try:
         return pygame.display.set_mode(
             (theme.WINDOW_W, theme.WINDOW_H),
             pygame.FULLSCREEN | pygame.SCALED,
         )
+    except pygame.error:
+        pass
+    try:
+        # SCALED требует аппаратный рендерер SDL, которого может не быть
+        # (часть Windows-машин); обычный FULLSCREEN меняет режим монитора
+        # на логическое разрешение и рисует 1:1 — рендерер не нужен
+        screen = pygame.display.set_mode(
+            (theme.WINDOW_W, theme.WINDOW_H), pygame.FULLSCREEN
+        )
+        # SDL мог выбрать ближайший из доступных режимов — синхронизируемся
+        theme.set_window_size(*screen.get_size())
+        return screen
     except pygame.error:
         # экзотический дисплей/драйвер — возвращаемся в окно
         theme.set_window_size(*_DEFAULT_SIZE)

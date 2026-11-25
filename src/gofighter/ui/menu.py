@@ -20,7 +20,7 @@ import pygame
 from .. import sgf
 from ..engine.core import BLACK, WHITE
 from ..timer import ClockSettings
-from . import chiptune, menu_art, theme
+from . import chiptune, glossary, menu_art, theme
 from .common import SAVES_DIR, GameConfig
 from .i18n import tr
 
@@ -51,6 +51,9 @@ OPTION = tuple[str, bool, Callable[[], None]]  # подпись, активна?
 FLYOUT_ROW = tuple[pygame.Rect, str, bool, Callable[[], None] | None]
 LOAD_NAME_RE = re.compile(r"go-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})\d{2}\.sgf")
 MAX_LOAD_ROWS = 10  # столько сохранений помещается в панель над кнопками
+LIB_PANEL_W = 780  # модалка библиотеки терминов (уменьшается под малое окно)
+LIB_PANEL_H = 560
+LIB_LINE_H = {"term": 28, "def": 22, "gap": 12}  # высоты строк словаря
 
 
 def _config_dir() -> Path:
@@ -124,6 +127,22 @@ def _save_label_date(path: Path) -> str:
     return f"{d}.{mo}.{y[2:]} {h}:{mi}"
 
 
+def _wrap(font, text: str, width: int) -> list[str]:
+    """Разбить текст на строки не шире width пикселей, перенос по словам."""
+    lines: list[str] = []
+    cur = ""
+    for word in text.split():
+        trial = f"{cur} {word}".strip()
+        if cur and font.size(trial)[0] > width:
+            lines.append(cur)
+            cur = word
+        else:
+            cur = trial
+    if cur:
+        lines.append(cur)
+    return lines
+
+
 def _draw_item_icon(surf: pygame.Surface, key: str,
                     center: tuple[int, int], color) -> None:
     """Неоновая пиктограмма пункта меню (~24px), рисуется примитивами pygame."""
@@ -185,6 +204,9 @@ class MenuScene:
         self.hover_delete = False  # мышь над крестиком строки сохранения
         self.mouse: tuple[int, int] = (0, 0)
         self.load_error: str | None = None  # сбой чтения сохранения
+        self.library_open = False  # модалка библиотеки терминов
+        self.lib_scroll = 0.0
+        self.lib_max_scroll = 0.0  # пересчитывается при отрисовке модалки
         self._load_entries: list[tuple[Path, str]] | None = None  # ленивый кэш
         art_x = ART_X
         self.art = menu_art.MenuArt(
@@ -234,6 +256,8 @@ class MenuScene:
         # музыка, нота (мелодия) и язык; левее сразу за разделителем Alt+Enter
         s = 44
         self.quit_rect = pygame.Rect(theme.WINDOW_W - SIDE_GAP - s, 26, s, s)
+        # библиотека — тот же верхний ряд, но у разделителя, напротив выхода
+        self.library_rect = pygame.Rect(DIVIDER_X + 20, 26, s, s)
         s = 36
         self.music_rect = pygame.Rect(theme.WINDOW_W - SIDE_GAP - s,
                                       theme.WINDOW_H - SIDE_GAP - s, s, s)
@@ -334,8 +358,11 @@ class MenuScene:
         if self._load_entries is None:
             entries: list[tuple[Path, str]] = []
             try:
+                # При равном mtime (на Windows таймер ~15 мс) новее тот,
+                # чьё имя с меткой времени больше.
                 paths = sorted(SAVES_DIR.glob("*.sgf"),
-                               key=lambda p: p.stat().st_mtime, reverse=True)
+                               key=lambda p: (p.stat().st_mtime, p.name),
+                               reverse=True)
             except OSError:
                 paths = []
             for path in paths:
@@ -382,11 +409,28 @@ class MenuScene:
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 if event.button == 1:
                     self._click(event.pos)
+            elif event.type == pygame.MOUSEWHEEL and self.library_open:
+                self.lib_scroll = max(0.0, min(self.lib_max_scroll,
+                                               self.lib_scroll
+                                               - event.y * 46))
             elif event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_ESCAPE and self.open_group:
-                    self.open_group = None
+                if event.key == pygame.K_ESCAPE:
+                    if self.library_open:
+                        self.library_open = False
+                    elif self.open_group:
+                        self.open_group = None
 
     def _update_hover(self) -> None:
+        if self.library_open:  # модалка перехватывает мышь — живёт её крестик
+            self.hover_item = None
+            self.hover_option = None
+            self.hover_delete = False
+            self.start_hover = self.load_hover = self.quit_hover = False
+            self.music_hover = self.melody_hover = self.lang_hover = False
+            self.fs_hover = self.library_hover = False
+            self.lib_close_hover = \
+                self._library_close_rect().collidepoint(self.mouse)
+            return
         self.hover_item = next(
             (i.key for i in self._items if i.rect.collidepoint(self.mouse)),
             None,
@@ -408,6 +452,7 @@ class MenuScene:
         self.melody_hover = self.melody_rect.collidepoint(self.mouse)
         self.lang_hover = self.lang_rect.collidepoint(self.mouse)
         self.fs_hover = self.fs_rect.collidepoint(self.mouse)
+        self.library_hover = self.library_rect.collidepoint(self.mouse)
 
     def _flyout_anchor_rect(self) -> pygame.Rect | None:
         if self.open_group == "load":
@@ -474,8 +519,49 @@ class MenuScene:
             return
         self._load_entries = None  # пересканировать при следующей отрисовке
 
+    # ------------------------------------------------------ библиотека терминов
+
+    def _library_rect(self) -> pygame.Rect:
+        """Панель модалки по центру окна, на малых окнах — с полями."""
+        w = min(LIB_PANEL_W, theme.WINDOW_W - 120)
+        h = min(LIB_PANEL_H, theme.WINDOW_H - 100)
+        return pygame.Rect((theme.WINDOW_W - w) // 2,
+                           (theme.WINDOW_H - h) // 2, w, h)
+
+    def _library_close_rect(self) -> pygame.Rect:
+        panel = self._library_rect()
+        return pygame.Rect(panel.right - 46, panel.top + 14, 32, 32)
+
+    def _library_view(self) -> pygame.Rect:
+        """Видимая область прокручиваемого списка внутри панели."""
+        panel = self._library_rect()
+        return pygame.Rect(panel.left + 30, panel.top + 78,
+                           panel.width - 60, panel.height - 98)
+
+    def _library_content(self) -> tuple[list[tuple[str, str]], int]:
+        """Строки словаря (текст, вид) и полная высота контента в пикселях."""
+        width = self._library_view().width - 24  # желоб под скроллбар
+        lines: list[tuple[str, str]] = []
+        for term, definition in glossary.terms(self.lang):
+            lines.append((term, "term"))
+            lines += [(s, "def") for s in _wrap(theme.font(16), definition,
+                                                width)]
+            lines.append(("", "gap"))
+        height = sum(LIB_LINE_H[kind] for _, kind in lines)
+        return lines, height
+
     def _click(self, pos: tuple[int, int]) -> None:
         self.load_error = None  # любой клик гасит старую ошибку загрузки
+        if self.library_open:  # модалка: крестик или клик мимо панели закрывают
+            if self._library_close_rect().collidepoint(pos) \
+                    or not self._library_rect().collidepoint(pos):
+                self.library_open = False
+            return
+        if self.library_rect.collidepoint(pos):
+            self.open_group = None  # панель настроек не живёт под модалкой
+            self.library_open = True
+            self.lib_scroll = 0.0
+            return
         if self.music_rect.collidepoint(pos):
             self._toggle_music()
             return
@@ -575,9 +661,12 @@ class MenuScene:
         self._draw_melody_button(surf)
         self._draw_lang_button(surf)
         self._draw_quit_button(surf)
+        self._draw_library_button(surf)
         self._draw_fs_button(surf)
         if self.open_group and self.fly_anim > 0.0:
             self._draw_flyout(surf)
+        if self.library_open:
+            self._draw_library(surf)  # модалка — последней, поверх всего
 
     def _glow_text(self, surf, text: str, pos, size: int, color, bold=True):
         return theme.draw_glow(surf, text, pos, size, color, bold)
@@ -694,6 +783,25 @@ class MenuScene:
         pygame.draw.arc(surf, color, (cx - r, cy - r, 2 * r, 2 * r),
                         math.radians(128), math.radians(52), 3)
         pygame.draw.line(surf, color, (cx, cy - r - 4), (cx, cy), 3)
+
+    def _draw_library_button(self, surf) -> None:
+        """Раскрытая книга — вход в библиотеку терминов.
+        Панель и рамка видны только при наведении — как у музыки и языка."""
+        rect = self.library_rect
+        hovered = getattr(self, "library_hover", False)
+        if hovered:
+            pygame.draw.rect(surf, theme.MENU_PANEL, rect, border_radius=10)
+            pygame.draw.rect(surf, theme.NEON_MAGENTA, rect, 1,
+                             border_radius=10)
+        color = theme.NEON_CYAN if hovered else theme.TEXT_DIM
+        cx, cy = rect.center
+        # два разворота от корешка и строки текста на страницах
+        for dx in (-12, 0):
+            pygame.draw.rect(surf, color, (cx + dx, cy - 9, 12, 18), 1)
+        pygame.draw.line(surf, color, (cx, cy - 9), (cx, cy + 9), 2)
+        for dy in (-4, 0, 4):
+            pygame.draw.line(surf, color, (cx - 9, cy + dy), (cx - 3, cy + dy))
+            pygame.draw.line(surf, color, (cx + 3, cy + dy), (cx + 9, cy + dy))
 
     def _draw_music_button(self, surf) -> None:
         """Динамик с волнами / перечёркнутый — переключатель темы.
@@ -842,3 +950,65 @@ class MenuScene:
         r = 6
         pygame.draw.line(overlay, color, (cx - r, cy - r), (cx + r, cy + r), 2)
         pygame.draw.line(overlay, color, (cx + r, cy - r), (cx - r, cy + r), 2)
+
+    def _draw_library(self, surf) -> None:
+        """Модальная библиотека: затемнение, панель, словарь с прокруткой."""
+        dim = pygame.Surface((theme.WINDOW_W, theme.WINDOW_H), pygame.SRCALPHA)
+        dim.fill((4, 6, 14, 170))
+        surf.blit(dim, (0, 0))
+        panel = self._library_rect()
+        pygame.draw.rect(surf, theme.MENU_PANEL, panel, border_radius=14)
+        pygame.draw.rect(surf, theme.NEON_CYAN, panel, 2, border_radius=14)
+        theme.draw_glow(surf, tr(self.lang, "library.title"),
+                        (panel.left + 30, panel.top + 22), 28, theme.NEON_CYAN)
+        # двухцветная черта под заголовком — как в шапке меню
+        bar = pygame.Rect(panel.left + 30, panel.top + 60, 120, 3)
+        pygame.draw.rect(surf, theme.NEON_MAGENTA, bar, border_radius=2)
+        pygame.draw.rect(surf, theme.NEON_CYAN,
+                         (bar.left, bar.top, bar.width // 2, bar.height),
+                         border_radius=2)
+        self._draw_library_close(surf)
+        lines, height = self._library_content()
+        view = self._library_view()
+        self.lib_max_scroll = max(0.0, height - view.height)
+        self.lib_scroll = max(0.0, min(self.lib_scroll, self.lib_max_scroll))
+        surf.set_clip(view)
+        y = view.top - self.lib_scroll
+        for text, kind in lines:
+            if y + LIB_LINE_H[kind] >= view.top and y <= view.bottom:
+                if kind == "term":
+                    img = theme.font(19, True).render(text, True,
+                                                      theme.NEON_CYAN)
+                elif kind == "def":
+                    img = theme.font(16).render(text, True, theme.TEXT)
+                else:
+                    img = None
+                if img is not None:
+                    surf.blit(img, (view.left, y))
+            y += LIB_LINE_H[kind]
+        surf.set_clip(None)
+        if self.lib_max_scroll > 0.0:
+            self._draw_library_scrollbar(surf, view, height)
+
+    def _draw_library_close(self, surf) -> None:
+        """Крестик закрытия модалки: приглушённый, неоновый при наведении."""
+        rect = self._library_close_rect()
+        hovered = getattr(self, "lib_close_hover", False)
+        if hovered:
+            pygame.draw.rect(surf, theme.PANEL_LIGHT, rect, border_radius=8)
+        color = theme.NEON_MAGENTA if hovered else theme.TEXT_DIM
+        cx, cy = rect.center
+        r = 7
+        pygame.draw.line(surf, color, (cx - r, cy - r), (cx + r, cy + r), 2)
+        pygame.draw.line(surf, color, (cx + r, cy - r), (cx - r, cy + r), 2)
+
+    def _draw_library_scrollbar(self, surf, view: pygame.Rect,
+                                content_h: int) -> None:
+        track = pygame.Rect(view.right + 8, view.top, 4, view.height)
+        pygame.draw.rect(surf, theme.PANEL_LIGHT, track, border_radius=2)
+        thumb_h = max(30, view.height * view.height // content_h)
+        k = self.lib_scroll / self.lib_max_scroll
+        top = view.top + (view.height - thumb_h) * k
+        pygame.draw.rect(surf, theme.NEON_CYAN,
+                         (track.left, top, track.width, thumb_h),
+                         border_radius=2)

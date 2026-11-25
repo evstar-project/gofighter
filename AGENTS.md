@@ -9,7 +9,7 @@ P2P-режим через WebRTC без игровых серверов. Цел�
 ```bash
 python3 -m venv .venv && source .venv/bin/activate   # окружение
 pip install -e ".[dev,net]"                          # всё сразу
-pytest                                               # 44 теста, обязаны быть зелёными
+pytest                                               # 57 тестов, обязаны быть зелёными
 python -m gofighter                                  # запуск приложения
 ```
 
@@ -21,7 +21,7 @@ python -m gofighter                                  # запуск прилож
 | `src/gofighter/engine/game.py` | `Game`: легальность, ко, подсчёт, `undo`, результат |
 | `src/gofighter/bot/heuristics.py` | 1-плиевая оценка ходов, уровни — шум и ширина выбора |
 | `src/gofighter/net/p2p.py` | WebRTC: offer/answer коды, `Peer` с поздним биндингом, `NetThread` |
-| `src/gofighter/ui/` | pygame-сцены в общем неон-стиле: `menu` (иконки-кнопки, панель загрузки сохранений, переключатели языка и мелодии), `game_scene`, `net_scene`, `menu_art` (неон-примитивы: арт меню, доска, камни, иконка), `chiptune` (5 восьмибитных тем, синтез в коде), `widgets`, `theme`, `common` (`GameConfig`, `SAVES_DIR`), `i18n` (строки ru/en, `tr()`), `app` |
+| `src/gofighter/ui/` | pygame-сцены в общем неон-стиле: `menu` (иконки-кнопки, панель загрузки сохранений, переключатели языка и мелодии, модалка-библиотека терминов), `game_scene`, `net_scene`, `menu_art` (неон-примитивы: арт меню, доска, камни, иконка), `samurai` (пиксельные самураи у доски в стиле SoC: скелет из 12 точек, 12 анимаций-кейфреймов в `ANIMATIONS`, рендер в низкоразмерный буфер (`PIX_H`) палитрами `PALETTES` + nearest-neighbor upscale, реакции на события партии), `glossary` (словарь терминов Го ru/en для библиотеки), `chiptune` (5 восьмибитных тем, синтез в коде), `widgets`, `theme`, `common` (`GameConfig`, `SAVES_DIR`), `i18n` (строки ru/en, `tr()`), `app` |
 | `src/gofighter/sgf.py` | SGF без варииаций — ровно то, что пишем сами + простые чужие файлы |
 | `src/gofighter/timer.py` | часы с японским бёёми |
 | `tests/` | pytest; `test_engine.py` — лучшая документация правил; `test_ui_smoke.py` — headless-смоук UI (`SDL_VIDEODRIVER=dummy`) |
@@ -60,6 +60,12 @@ python -m gofighter                                  # запуск прилож
 - **Полный экран переключает только app.py**; кнопка Alt+Enter в меню постит
   синтетический `KEYDOWN` Alt+Return (`pygame.event.post`) — логика перехода
   не дублируется в сценах, поведение совпадает с горячей клавишей.
+  `_set_display` пробует режимы цепочкой: `FULLSCREEN|SCALED` → обычный
+  `FULLSCREEN` (для машин без аппаратного рендерера SDL, где SCALED падает
+  с «failed to create renderer»; SDL мог выбрать ближайший режим — логический
+  размер синхронизируется по `screen.get_size()`) → окно. Разрешение монитора
+  берётся из `get_desktop_sizes()`: `display.Info()` после `set_mode`
+  возвращает размер окна, а не монитора.
 - Музыка главного меню — собственные 8-битные темы, синтезируются в коде
   (`ui/chiptune.py`, реестр `THEMES` из пяти мелодий: synthwave, восточная,
   скандинавская, русская, блюз; ноты — формула равномерной темперации,
@@ -92,6 +98,12 @@ python -m gofighter                                  # запуск прилож
 
 ## Ограничения, которые стоит знать перед правками
 
+- **На Windows для `.venv` нужен Python ≤ 3.13**: под CPython 3.14 у pygame
+  нет готовых колёс, сборка из исходников требует MSYS2. На Linux 3.14
+  работает, но шрифты там идут через `pygame._freetype` (см. «костыли»).
+- `pygame.quit()` гасит и freetype (на Windows — всегда): `theme._freetype()`
+  проверяет `get_init()` на каждый вызов и чистит кэш шрифтов при
+  переинициализации — не кэшировать `ft.Font` мимо `theme.font()`.
 - TURN-ретранслятор не задан: при симметричном NAT у обоих сторон прямое
   соединение не установится (нужен `RTCIceServer` типа TURN в `_make_pc`).
 - Таймер в сетевой игре тикает только у хоста.

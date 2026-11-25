@@ -12,7 +12,7 @@ import pygame
 import pytest
 
 from gofighter import sgf
-from gofighter.engine import Game, Point
+from gofighter.engine import BLACK, WHITE, Game, Point
 from gofighter.ui import menu, theme
 from gofighter.ui.game_scene import GameScene
 from gofighter.ui.menu import MenuScene
@@ -277,3 +277,163 @@ def test_row_click_outside_cross_still_loads(tmp_path, monkeypatch):
     assert not scene._row_del_rect(row).collidepoint(label_pos)
     click(scene, label_pos)
     assert isinstance(scene.next, GameScene)  # загрузилось как раньше
+
+
+def test_library_button_toggles_modal(screen):
+    scene = MenuScene()
+    # кнопка в верхнем ряду справа от разделителя, напротив кнопки выхода
+    assert scene.library_rect.left > menu.DIVIDER_X
+    assert scene.library_rect.top == scene.quit_rect.top
+    move(scene, scene.library_rect.center)
+    scene.draw(screen)
+    click(scene, scene.library_rect.center)
+    assert scene.library_open
+    scene.draw(screen)  # модалка рисуется поверх меню
+    click(scene, scene._library_close_rect().center)  # крестик закрывает
+    assert not scene.library_open
+    click(scene, scene.library_rect.center)
+    click(scene, (10, theme.WINDOW_H - 10))  # клик мимо панели тоже
+    assert not scene.library_open
+
+
+def test_library_blocks_menu_and_esc_closes(screen):
+    scene = MenuScene()
+    click(scene, scene.library_rect.center)
+    # клик по месту кнопки «Игра» закрывает модалку, но игру не запускает
+    click(scene, scene.start_rect.center)
+    assert not scene.library_open and scene.next is None
+    click(scene, scene.library_rect.center)
+    scene.handle([pygame.event.Event(pygame.KEYDOWN,
+                                     {"key": pygame.K_ESCAPE})], 0.016)
+    assert not scene.library_open
+
+
+def test_library_scrolls(screen):
+    scene = MenuScene()
+    click(scene, scene.library_rect.center)
+    scene.draw(screen)  # первый кадр считает границы прокрутки
+    assert scene.lib_max_scroll > 0  # словарь не помещается целиком
+    wheel_down = pygame.event.Event(pygame.MOUSEWHEEL, {"y": -1})
+    scene.handle([wheel_down], 0.016)
+    assert scene.lib_scroll > 0
+    scene.handle([wheel_down] * 200, 0.016)
+    assert scene.lib_scroll == scene.lib_max_scroll  # упор в низ списка
+    scene.handle([pygame.event.Event(pygame.MOUSEWHEEL, {"y": 1})], 0.016)
+    assert 0 < scene.lib_scroll < scene.lib_max_scroll
+    scene.draw(screen)  # прокрученный список и скроллбар рисуются
+
+
+def test_library_in_english(screen):
+    scene = MenuScene()
+    click(scene, scene.lang_rect.center)  # -> en
+    click(scene, scene.library_rect.center)
+    scene.draw(screen)  # английский словарь рисуется без ошибок
+
+
+def test_fullscreen_fallback_without_scaled(screen, monkeypatch):
+    """Машины без аппаратного рендерера SDL: SCALED падает — откат на
+    обычный FULLSCREEN, а не молча в окно."""
+    from gofighter.ui import app
+
+    calls = []
+
+    def fake_set_mode(size, flags=0):
+        calls.append((size, flags))
+        if flags & pygame.SCALED:
+            raise pygame.error("failed to create renderer")
+        return pygame.Surface(size)  # подставная «поверхность экрана»
+
+    monkeypatch.setattr(pygame.display, "set_mode", fake_set_mode)
+    app._set_display(True)
+    assert len(calls) == 2  # SCALED -> обычный FULLSCREEN
+    assert calls[0][1] & pygame.SCALED
+    assert calls[1][1] == pygame.FULLSCREEN
+    theme.set_window_size(*app._DEFAULT_SIZE)  # не тащить размер в другие тесты
+
+
+def test_fullscreen_double_failure_falls_back_to_window(screen, monkeypatch):
+    from gofighter.ui import app
+
+    calls = []
+
+    def fake_set_mode(size, flags=0):
+        calls.append((size, flags))
+        if flags:
+            raise pygame.error("no display mode works")
+        return pygame.Surface(size)
+
+    monkeypatch.setattr(pygame.display, "set_mode", fake_set_mode)
+    app._set_display(True)
+    assert calls[-1] == (app._DEFAULT_SIZE, 0)  # откат в окно
+    assert (theme.WINDOW_W, theme.WINDOW_H) == app._DEFAULT_SIZE
+
+
+def _hotseat_scene(size=9):
+    from gofighter.ui.common import GameConfig
+
+    return GameScene(GameConfig(size=size, mode="hotseat", clock=None))
+
+
+def test_samurai_one_shots_return_to_idle_and_finals_hold(screen):
+    from gofighter.ui import samurai
+
+    sam = samurai.Samurai(BLACK, 200)
+    surf = pygame.Surface((400, 400), pygame.SRCALPHA)
+    for name, anim in samurai.ANIMATIONS.items():
+        sam.play(name)
+        assert sam.animation == name
+        for _ in range(int(anim.duration / 0.016) + 3):
+            sam.update(0.016)
+        sam.draw(surf, 200, 380)  # любая фаза рисуется без ошибок
+        if anim.loop:
+            assert sam.animation == name  # циклические не кончаются
+        elif anim.hold:
+            assert sam.animation == name  # финальные держат позу
+            sam.play("step")  # ...и не перебиваются
+            assert sam.animation == name
+        else:
+            assert sam.animation == "idle"  # одноразовые возвращаются в идл
+        sam2 = samurai.Samurai(BLACK, 200)  # сброс для следующей
+        sam = sam2
+
+
+def test_samurai_react_to_moves_and_capture(screen):
+    scene = _hotseat_scene()
+    black, white = scene._samurai[BLACK], scene._samurai[WHITE]
+    scene._try_local_play(Point(5, 5))  # обычный ход чёрных
+    assert black.animation == "step"
+    scene._try_local_play(Point(0, 0))  # белый камень в угол
+    scene._try_local_play(Point(0, 1))  # чёрные: атари (одна свобода)
+    assert black.animation == "thrust"
+    assert white.animation == "dodge"
+    scene._try_local_play(Point(5, 6))  # белые уходят
+    scene._try_local_play(Point(1, 0))  # чёрные снимают камень
+    assert black.animation == "attack"
+    assert white.animation == "defense"
+    scene._try_local_play(None)  # пас белых
+    assert white.animation == "pass"
+
+
+def test_samurai_react_to_illegal_undo_and_game_end(screen):
+    scene = _hotseat_scene()
+    scene._try_local_play(Point(3, 3))
+    scene._try_local_play(Point(3, 3))  # занято — недопустимо (ход белых)
+    assert scene._samurai[WHITE].animation == "stop"
+    scene._undo_local()
+    assert scene._samurai[WHITE].animation == "rewind"
+    assert scene._samurai[BLACK].animation == "rewind"
+    scene._try_local_play(None)
+    scene._try_local_play(None)  # два паса — конец, пустая доска: коми белым
+    scene.handle([], 0.016)  # _update ловит конец партии
+    assert scene._samurai[WHITE].animation == "victory"
+    assert scene._samurai[BLACK].animation == "defeat"
+
+
+def test_samurai_meditate_while_bot_thinks(screen):
+    from gofighter.ui.common import GameConfig
+
+    scene = GameScene(GameConfig(size=9, mode="bot", clock=None))
+    scene._try_local_play(Point(4, 4))  # ход игрока → бот думает
+    scene.handle([], 0.016)
+    assert scene.bot_pending
+    assert scene._samurai[scene.config.bot_color].animation == "meditate"

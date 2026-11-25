@@ -55,13 +55,16 @@ _ft = None
 
 
 def _freetype():
+    # pygame.quit() гасит и freetype (на Windows — всегда), поэтому проверка
+    # get_init() обязана быть на каждый вызов, а не только при первом импорте.
     global _ft
     if _ft is None:
         from pygame import _freetype as ft
 
-        if not ft.get_init():
-            ft.init()
         _ft = ft
+    if not _ft.get_init():
+        _ft.init()
+        _font_cache.clear()  # старые Font привязаны к закрытой библиотеке
     return _ft
 
 
@@ -110,6 +113,7 @@ class _FontCompat:
 
 
 def font(size: int, bold: bool = False) -> _FontCompat:
+    _freetype()  # после pygame.quit() библиотека могла быть выгружена
     key = (size, bold)
     if key not in _font_cache:
         _font_cache[key] = _FontCompat(size, bold)

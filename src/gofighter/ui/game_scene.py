@@ -17,7 +17,7 @@ from ..bot import choose_move, hint
 from ..engine.core import BLACK, WHITE, Point, other
 from ..engine.game import Game, IllegalMoveError
 from ..timer import MatchTimer
-from . import menu_art, theme
+from . import menu_art, samurai, theme
 from .common import SAVES_DIR, GameConfig
 from .widgets import Button
 
@@ -26,7 +26,6 @@ HOSHI = {
     13: [(3, 3), (3, 9), (9, 3), (9, 9), (6, 6)],
     19: [(r, c) for r in (3, 9, 15) for c in (3, 9, 15)],
 }
-COORD_LETTERS = "ABCDEFGHJKLMNOPQRST"
 
 
 class GameScene:
@@ -93,6 +92,13 @@ class GameScene:
             self._board_rect().inflate(self._stones_pad * 2,
                                        self._stones_pad * 2).size,
             pygame.SRCALPHA)
+        # самураи по бокам верхней части доски; флаг конца сбрасываем —
+        # после релэйаута (и у загруженной завершённой партии) позы сыграют заново
+        h = int(min(self._board_rect().height * 0.26,
+                    self._board_rect().left * 1.3))
+        self._samurai = {BLACK: samurai.Samurai(BLACK, h),
+                         WHITE: samurai.Samurai(WHITE, h)}
+        self._end_reacted = False
 
     # ------------------------------------------------------------- кнопки
 
@@ -167,6 +173,7 @@ class GameScene:
             self.game.play(point)
         except IllegalMoveError:
             self.message = "Ход недопустим (занято, самоубийство или ко)"
+            self._samurai[color].play("stop")
             return
         if self.config.mode == "net":
             payload = {"t": "move", "p": [point.row, point.col] if point else None}
@@ -178,12 +185,64 @@ class GameScene:
             self.timer.on_move(color)
         self.hint_point = None
         self._update_status()
+        self._react(color)
         if self.game.is_over:
             return
         if self.config.mode == "bot" and self.game.turn == self.config.bot_color:
             self.bot_pending = True
             self.bot_at = self.time + 0.4
             self.message = "Робот думает…"
+
+    # ------------------------------------------------------- реакции самураев
+
+    def _react(self, color: int) -> None:
+        """Анимации по записи последнего хода: пас / взятие / атари / ход."""
+        rec = self.game.records[-1]
+        me = self._samurai[color]
+        foe = self._samurai[other(color)]
+        if rec.point is None:
+            me.play("pass")
+        elif rec.captured:
+            me.play("combo" if len(rec.captured) >= 3 else "attack")
+            foe.play("defense")
+        elif self._gives_atari(rec):
+            me.play("thrust")
+            foe.play("dodge")
+        else:
+            me.play("step")
+
+    def _gives_atari(self, rec) -> bool:
+        """Ход оставил чужую группу с одной свободой (атари без взятия)."""
+        board = self.game.board
+        foe = other(rec.color)
+        for nb in board.neighbors(board.index(rec.point)):
+            if board.cells[nb] == foe:
+                _, liberties = board.group_at(nb)
+                if len(liberties) == 1:
+                    return True
+        return False
+
+    def _react_undo(self) -> None:
+        for sam in self._samurai.values():
+            sam.play("rewind")
+
+    def _react_end(self) -> None:
+        res = self.game.result or ""
+        winner = {"B": BLACK, "W": WHITE}.get(res[:1])
+        for color, sam in self._samurai.items():
+            if winner is None:  # ничья — оба кланяются
+                sam.play("pass")
+            else:
+                sam.play("victory" if color == winner else "defeat")
+
+    def _samurai_pos(self, color: int) -> tuple[int, int]:
+        """Точка пола под самураем: полоса сбоку, верхняя часть доски."""
+        rect = self._board_rect()
+        if color == BLACK:
+            x = rect.left // 2
+        else:
+            x = (rect.right + theme.WINDOW_W - theme.PANEL_W) // 2
+        return x, rect.top + int(rect.height * 0.30)
 
     def _update_status(self) -> None:
         if self.game.is_over:
@@ -208,6 +267,7 @@ class GameScene:
                 self.game.undo()
         self.hint_point = None
         self._update_status()
+        self._react_undo()
 
     # ------------------------------------------------------------- сеть
 
@@ -231,6 +291,7 @@ class GameScene:
                 self.game.undo()
                 self.message = "Ход отменён по договорённости"
                 self._update_status()
+                self._react_undo()
             elif mtype == "undo_no":
                 self.message = "Соперник отклонил отмену"
             elif mtype == "resign":
@@ -272,6 +333,16 @@ class GameScene:
             if self.game.turn == self.config.bot_color:
                 self.bot_pending = True
                 self.bot_at = self.time + 0.4
+        # самураи: тик анимаций, медитация думающего бота, финал партии
+        bot_color = self.config.bot_color if self.config.mode == "bot" else None
+        for color, sam in self._samurai.items():
+            sam.set_base("meditate"
+                         if self.bot_pending and color == bot_color
+                         else "idle")
+            sam.update(dt)
+        if self.game.is_over and not self._end_reacted:
+            self._end_reacted = True
+            self._react_end()
 
     def _handle_event(self, event) -> None:
         if event.type == pygame.MOUSEMOTION:
@@ -331,6 +402,7 @@ class GameScene:
             self.game.undo()
             self.peer.send({"t": "undo_ok"})
             self._update_status()
+            self._react_undo()
         elif self._undo_no.handle(event):
             self.undo_prompt = False
             self.peer.send({"t": "undo_no"})
@@ -353,6 +425,8 @@ class GameScene:
     def draw(self, surf) -> None:
         surf.blit(self._bg, (0, 0))
         self._draw_board(surf)
+        for color, sam in self._samurai.items():
+            sam.draw(surf, *self._samurai_pos(color))
         self._draw_panel(surf)
         if self.game.is_over:
             self._draw_end_overlay(surf)
@@ -376,12 +450,12 @@ class GameScene:
         return surf
 
     def _make_board_static(self) -> tuple[pygame.Rect, pygame.Surface]:
-        """Рамка, сетка, хоси и координаты не меняются — рисуем один раз."""
+        """Рамка, сетка и хоси не меняются — рисуем один раз."""
         rect = self._board_rect()
         cell = self._cell()
         m = self._margin()
         frame = pygame.Rect(rect.left - 16, rect.top - 16,
-                            rect.width + 16 + 30, rect.height + 16 + 30)
+                            rect.width + 32, rect.height + 32)
         surf = pygame.Surface(frame.size, pygame.SRCALPHA)
         body = rect.move(-frame.left, -frame.top)
         grid = pygame.Rect(body.left + m, body.top + m,
@@ -394,9 +468,10 @@ class GameScene:
         pygame.draw.rect(surf, (11, 9, 26, 255), body, border_radius=8)
         pygame.draw.rect(surf, (*theme.NEON_CYAN, 235), body, 2,
                          border_radius=8)
-        shifted = body.move(5, 5)  # смещённая магента-тень, как в иконке
-        pygame.draw.rect(surf, (*theme.NEON_MAGENTA, 140), shifted, 1,
-                         border_radius=8)
+        # магента-акцент — внутренний контур, вписан в слои окантовки
+        inner = body.inflate(-12, -12)
+        pygame.draw.rect(surf, (*theme.NEON_MAGENTA, 140), inner, 1,
+                         border_radius=6)
         for i in range(self.game.size):
             p = round(grid.left + i * cell)
             q = round(grid.top + i * cell)
@@ -409,15 +484,6 @@ class GameScene:
             pygame.draw.circle(surf, (*theme.NEON_AMBER, 220),
                                (round(x - frame.left), round(y - frame.top)),
                                max(3, int(cell * 0.09)))
-        f = theme.font(14)
-        dim = (116, 140, 168)
-        for i in range(self.game.size):
-            img = f.render(COORD_LETTERS[i], True, dim)
-            surf.blit(img, img.get_rect(center=(grid.left + i * cell,
-                                                body.bottom + 15)))
-            img = f.render(str(self.game.size - i), True, dim)
-            surf.blit(img, img.get_rect(center=(body.right + 15,
-                                                grid.top + i * cell)))
         return frame, surf
 
     def _draw_board(self, surf) -> None:
