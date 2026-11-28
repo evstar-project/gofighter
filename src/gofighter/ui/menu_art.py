@@ -128,6 +128,29 @@ def draw_melody_icon(surf: pygame.Surface, rect: pygame.Rect, index: int,
                                     bottom=rect.bottom - 3))
 
 
+def draw_fs_button(surf: pygame.Surface, rect: pygame.Rect,
+                   hovered: bool) -> None:
+    """Alt+Enter: четыре уголка «во весь экран» + подсказка-комбинация.
+    Общая для меню и игровой сцены; панель и рамка — только при наведении."""
+    if hovered:
+        pygame.draw.rect(surf, theme.MENU_PANEL, rect, border_radius=9)
+        pygame.draw.rect(surf, theme.NEON_MAGENTA, rect, 1, border_radius=9)
+    color = theme.NEON_CYAN if hovered else theme.TEXT_DIM
+    label = "Alt+Enter"
+    f = theme.font(16)
+    icon_w, gap = 24, 8
+    gx = rect.centerx - (icon_w + gap + f.size(label)[0]) // 2
+    ix, iy = gx + icon_w // 2, rect.centery
+    # четыре уголка экрана: вершины снаружи, плечи внутрь
+    a = 6  # длина плеча уголка
+    for dx, dy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+        cx, cy = ix + dx * 9, iy + dy * 9
+        pygame.draw.line(surf, color, (cx, cy), (cx - dx * a, cy), 2)
+        pygame.draw.line(surf, color, (cx, cy), (cx, cy - dy * a), 2)
+    img = f.render(label, True, color)
+    surf.blit(img, img.get_rect(left=gx + icon_w + gap, centery=rect.centery))
+
+
 class MenuArt:
     """Неоновая панорама: солнце с прорезями, город, сетка пола, доска Го."""
 
@@ -270,12 +293,37 @@ class MenuArt:
             r = self.sun_r + 10 + k * 8 + int(3 * math.sin(t * 0.9 + k))
             pygame.draw.circle(s, (*color, max(0, a)), (cx, cy), r, 2)
 
-    def _draw_board(self, s: pygame.Surface, t: float) -> None:
+    def _board_layout(self, t: float) -> tuple[pygame.Rect, pygame.Rect, float]:
+        """Геометрия парящей доски (рамка, сетка, шаг клетки) — с бобом.
+
+        Координаты — в системе арта; экранные = + self.rect.topleft.
+        """
         w, h = self.rect.size
         side = int(min(w, h) * 0.40)
         bob = math.sin(t * 0.8) * 6
-        cx = w // 2
-        cy = int(h * 0.55) + bob
+        board = pygame.Rect(0, 0, side, side)
+        board.center = (w // 2, int(h * 0.55) + bob)
+        margin = side // 7
+        cell = (side - 2 * margin) / 8
+        grid = pygame.Rect(board.left + margin, board.top + margin,
+                           side - 2 * margin, side - 2 * margin)
+        return board, grid, cell
+
+    def top_black_stone_rect(self, t: float) -> pygame.Rect:
+        """Экранный rect верхнего чёрного камня доски — цель пасхалки меню."""
+        blacks = [(c, r) for c, r, color in BOARD_STONES if color == 0]
+        col, row = min(blacks, key=lambda p: (p[1], p[0]))
+        _, grid, cell = self._board_layout(t)
+        r = cell * 0.6  # с запасом вокруг тела камня — иначе трудно попасть
+        x = self.rect.left + grid.left + col * cell
+        y = self.rect.top + grid.top + row * cell
+        return pygame.Rect(round(x - r), round(y - r),
+                           round(r * 2), round(r * 2))
+
+    def _draw_board(self, s: pygame.Surface, t: float) -> None:
+        board, grid, cell = self._board_layout(t)
+        cx, cy = board.centerx, board.centery
+        side = board.width
         # мягкое свечение под доской и редкие тонкие кольца вокруг
         pygame.draw.circle(s, (*theme.NEON_MAGENTA, 26),
                            (cx, cy), int(side * 0.66))
@@ -284,15 +332,9 @@ class MenuArt:
             color = theme.NEON_CYAN if i % 2 == 0 else theme.NEON_MAGENTA
             a = int(16 - i * 2.5 + 4 * math.sin(t * 1.2 + i))
             pygame.draw.circle(s, (*color, max(0, a)), (cx, cy), rr, 2)
-        board = pygame.Rect(0, 0, side, side)
-        board.center = (cx, cy)
         pygame.draw.rect(s, (11, 9, 26, 242), board, border_radius=10)
         pygame.draw.rect(s, (*theme.NEON_CYAN, 235), board, 2,
                          border_radius=10)
-        margin = side // 7
-        cell = (side - 2 * margin) / 8
-        grid = pygame.Rect(board.left + margin, board.top + margin,
-                           side - 2 * margin, side - 2 * margin)
         for i in range(9):
             p = round(grid.left + i * cell)
             q = round(grid.top + i * cell)

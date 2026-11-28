@@ -19,6 +19,7 @@ from ..engine.game import Game, IllegalMoveError
 from ..timer import MatchTimer
 from . import chiptune, menu_art, samurai, theme
 from .common import SAVES_DIR, GameConfig
+from .i18n import tr
 from .menu import load_settings, save_settings
 from .widgets import Button
 
@@ -89,9 +90,12 @@ BUTTON_ICONS = {
 }
 
 
-def _captives_caption(n: int) -> str:
-    """Склонение существительного «пленный»: 1 пленный, 2 и далее — пленных."""
-    return "пленный" if n % 10 == 1 and n % 100 != 11 else "пленных"
+def _captives_caption(n: int, lang: str = "ru") -> str:
+    """Подпись счёта пленных: 1 пленный, 2 и далее — пленных (en: captive/s)."""
+    if lang != "ru":
+        return tr(lang, "captives.one" if n == 1 else "captives.many")
+    return tr(lang, "captives.one") if n % 10 == 1 and n % 100 != 11 \
+        else tr(lang, "captives.many")
 
 
 class _IconButton:
@@ -104,6 +108,7 @@ class _IconButton:
         self.key = key
         self.rect = pygame.Rect(rect)
         self.label = label
+        self.show_label = True  # False — иконка по центру без подписи
         self.enabled = True
         self.hovered = False
 
@@ -138,6 +143,10 @@ class _IconButton:
         else:
             pygame.draw.rect(surf, theme.BORDER, rect, 1, border_radius=9)
         color = theme.NEON_CYAN if self.enabled else (96, 100, 116)
+        if not self.show_label:
+            # без подписи иконка — строго по центру ячейки (оверлей конца)
+            BUTTON_ICONS[self.key](surf, rect.centerx, rect.centery, color)
+            return
         # иконка — по центру ячейки (в зоне над подписью), подпись — по низу
         BUTTON_ICONS[self.key](surf, rect.centerx,
                                rect.top + max(11, (rect.height - 26) // 2),
@@ -156,11 +165,16 @@ class GameScene:
         self.peer = peer
         self.net_role = net_role  # "host" | "guest" | None
         self.my_color = BLACK if net_role == "host" else WHITE
+        # язык и музыка — общие с меню настройки из settings.json
+        saved = load_settings()
+        self.lang = saved["lang"]
         if config.mode == "net":
             if net_role == "host":
-                config.black_name, config.white_name = "Вы", "Соперник"
+                config.black_name = tr(self.lang, "net.you")
+                config.white_name = tr(self.lang, "net.opponent")
             else:
-                config.black_name, config.white_name = "Соперник", "Вы"
+                config.black_name = tr(self.lang, "net.opponent")
+                config.white_name = tr(self.lang, "net.you")
         self.timer = MatchTimer(config.clock) if config.clock else None
         self.rng = random.Random()
 
@@ -172,11 +186,9 @@ class GameScene:
         self.bot_pending = False
         self.bot_at = 0.0
         self.undo_prompt = False
-        self.message = "Чёрные ходят"
+        self.message = tr(self.lang, "status.start")
         self.disconnected = False
-        # музыка: состояние общее с меню — живёт в settings.json и chiptune;
         # включённая в меню тема продолжает играть в партии
-        saved = load_settings()
         self.music_on = saved["music_on"]
         self.melody = saved["melody"]
         chiptune.set_muted(not self.music_on)
@@ -184,6 +196,7 @@ class GameScene:
             chiptune.play_theme()
         self.music_hover = False
         self.melody_hover = False
+        self.fs_hover = False
         if loaded is not None:
             self._apply_loaded(loaded)
         self._relayout()
@@ -235,7 +248,7 @@ class GameScene:
     def _build_buttons(self) -> None:
         x = theme.WINDOW_W - theme.PANEL_W + PANEL_PAD
         w = theme.PANEL_W - 2 * PANEL_PAD  # 280
-        # дашборд сверху вниз: статус, полоса игроков, блок кнопок
+        # дашборд сверху вниз: статус, полоса игроков; пульт — в самом низу
         self.status_rect = pygame.Rect(x, 20, w, 80)
         tile_w = (w - 12) // 2
         self.player_rects = {
@@ -245,11 +258,21 @@ class GameScene:
                                self.status_rect.bottom + TILE_GAP,
                                tile_w, 160),
         }
+        # музыка и мелодия — как в меню, правый нижний угол панели
+        s = 36
+        self.music_rect = pygame.Rect(theme.WINDOW_W - 18 - s,
+                                      theme.WINDOW_H - 18 - s, s, s)
+        self.melody_rect = self.music_rect.move(-(s + 12), 0)
+        # блок-пульт — над иконками музыки/мелодии, у нижнего края
         self.button_block_rect = pygame.Rect(
-            x, self.player_rects[BLACK].bottom + TILE_GAP, w, 226)
+            x, self.music_rect.top - 12 - 226, w, 226)
         specs = [
-            ("pass", "Пас"), ("undo", "Отмена"), ("hint", "Подсказка"),
-            ("save", "Сохранить"), ("resign", "Сдаться"), ("menu", "В меню"),
+            ("pass", tr(self.lang, "btn.pass")),
+            ("undo", tr(self.lang, "btn.undo")),
+            ("hint", tr(self.lang, "btn.hint")),
+            ("save", tr(self.lang, "btn.save")),
+            ("resign", tr(self.lang, "btn.resign")),
+            ("menu", tr(self.lang, "btn.menu")),
         ]
         self.buttons = {}
         # ячейки 3×2, сетка отцентрована внутри блока по вертикали
@@ -263,11 +286,12 @@ class GameScene:
             rect = pygame.Rect(inner_x + col * (cw + gap),
                                inner_y + row * (ch + 14), cw, ch)
             self.buttons[key] = _IconButton(key, rect, label)
-        # музыка и мелодия — как в меню, правый нижний угол панели
-        s = 36
-        self.music_rect = pygame.Rect(theme.WINDOW_W - 18 - s,
-                                      theme.WINDOW_H - 18 - s, s, s)
-        self.melody_rect = self.music_rect.move(-(s + 12), 0)
+        # Alt+Enter — в свободной полосе между тайлами игроков и пультом
+        fsw = 14 + 24 + 8 + theme.font(16).size("Alt+Enter")[0] + 14
+        self.fs_rect = pygame.Rect(0, 0, fsw, 36)
+        self.fs_rect.centerx = x + w // 2
+        band = self.button_block_rect.top - self.player_rects[BLACK].bottom
+        self.fs_rect.top = self.player_rects[BLACK].bottom + (band - 36) // 2
 
     # ------------------------------------------------------ музыка (как в меню)
 
@@ -347,8 +371,7 @@ class GameScene:
         try:
             self.game.play(point)
         except IllegalMoveError:
-            # \n — чтобы причина в скобках ушла на вторую строку статуса
-            self.message = "Ход недопустим\n(занято, самоубийство или ко)"
+            self.message = tr(self.lang, "status.illegal")
             self._samurai[color].play("stop")
             return
         if self.config.mode == "net":
@@ -367,7 +390,7 @@ class GameScene:
         if self.config.mode == "bot" and self.game.turn == self.config.bot_color:
             self.bot_pending = True
             self.bot_at = self.time + 0.4
-            self.message = "Робот думает…"
+            self.message = tr(self.lang, "status.bot")
 
     # ------------------------------------------------------- реакции самураев
 
@@ -422,10 +445,12 @@ class GameScene:
 
     def _update_status(self) -> None:
         if self.game.is_over:
-            self.message = "Партия завершена"
+            self.message = tr(self.lang, "status.over")
         elif not self.disconnected and not self.bot_pending:
-            who = "чёрных" if self.game.turn == BLACK else "белых"
-            self.message = f"Ход {who} #{self.game.move_number}"
+            who = tr(self.lang,
+                     "side.black" if self.game.turn == BLACK else "side.white")
+            self.message = tr(self.lang, "status.move", who=who,
+                              n=self.game.move_number)
 
     def _bot_move(self) -> None:
         move = choose_move(self.game, self.config.difficulty, rng=self.rng)
@@ -458,25 +483,25 @@ class GameScene:
                 try:
                     self.game.play(point)
                 except IllegalMoveError:
-                    self.message = "Рассинхронизация с соперником"
+                    self.message = tr(self.lang, "status.desync")
                     continue
                 self._after_move(other(self.game.turn))
             elif mtype == "undo_req":
                 self.undo_prompt = True
             elif mtype == "undo_ok":
                 self.game.undo()
-                self.message = "Ход отменён по договорённости"
+                self.message = tr(self.lang, "status.undo_ok")
                 self._update_status()
                 self._react_undo()
             elif mtype == "undo_no":
-                self.message = "Соперник отклонил отмену"
+                self.message = tr(self.lang, "status.undo_no")
             elif mtype == "resign":
                 self.game.resign(other(self.my_color))
             elif mtype == "timeout":
                 self.game.lose_on_time(other(self.my_color))
         if self.peer.closed and not self.disconnected:
             self.disconnected = True
-            self.message = "Соединение разорвано"
+            self.message = tr(self.lang, "status.disconnected")
 
     def _send_resign(self) -> None:
         self.game.resign(self.my_color)
@@ -504,7 +529,7 @@ class GameScene:
                 self.game.lose_on_time(loser)
                 if self.peer:
                     self.peer.send({"t": "timeout"})
-                self.message = "Время вышло"
+                self.message = tr(self.lang, "status.timeout")
         if self.config.mode == "bot" and not self.bot_pending and not self.game.is_over:
             if self.game.turn == self.config.bot_color:
                 self.bot_pending = True
@@ -528,6 +553,7 @@ class GameScene:
                 btn.hovered = btn.rect.collidepoint(event.pos)
             self.music_hover = self.music_rect.collidepoint(event.pos)
             self.melody_hover = self.melody_rect.collidepoint(event.pos)
+            self.fs_hover = self.fs_rect.collidepoint(event.pos)
             return
         if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1:
             return
@@ -544,6 +570,13 @@ class GameScene:
         if self.melody_rect.collidepoint(event.pos):
             self._next_melody()
             return
+        if self.fs_rect.collidepoint(event.pos):
+            # тот же путь, что и физический Alt+Enter: переключение делает
+            # только app.py, поэтому шлём ему синтетический KEYDOWN
+            pygame.event.post(pygame.event.Event(
+                pygame.KEYDOWN, {"key": pygame.K_RETURN,
+                                 "mod": pygame.KMOD_ALT}))
+            return
         if self._human_turn():
             point = self._pixel_to_point(event.pos)
             if point is not None:
@@ -557,14 +590,14 @@ class GameScene:
             if self.config.mode == "net":
                 if self.game.records and not self.game.is_over:
                     self.peer.send({"t": "undo_req"})
-                    self.message = "Запрос на отмену отправлен"
+                    self.message = tr(self.lang, "status.undo_sent")
             elif self.game.records and not self.bot_pending:
                 self._undo_local()
         elif key == "hint":
             if self._human_turn():
                 move = hint(self.game, rng=self.rng)
                 if move is None:
-                    self.message = "Легальных ходов нет — пас"
+                    self.message = tr(self.lang, "status.no_moves")
                 else:
                     self.hint_point = move
                     self.hint_until = self.time + 4.0
@@ -578,7 +611,7 @@ class GameScene:
                     self._send_resign()
             else:
                 self.game.resign(self.game.turn)
-                self.message = "Партия завершена"
+                self.message = tr(self.lang, "status.over")
         elif key == "menu":
             self.next = _menu_scene()
 
@@ -595,12 +628,12 @@ class GameScene:
 
     def _save_game(self) -> None:
         if not self.game.records:
-            self.message = "Партия пуста — нечего сохранять"
+            self.message = tr(self.lang, "status.empty")
             return
         SAVES_DIR.mkdir(exist_ok=True)
         path = SAVES_DIR / f"go-{datetime.now():%Y%m%d-%H%M%S}.sgf"
         sgf.save(self.game, path, self.config.black_name, self.config.white_name)
-        self.message = f"Сохранено: {path}"
+        self.message = tr(self.lang, "status.saved", path=path)
 
     def on_leave(self) -> None:
         if self.peer:
@@ -762,6 +795,7 @@ class GameScene:
                                  self.music_hover)
         menu_art.draw_melody_icon(surf, self.melody_rect, self.melody,
                                   self.melody_hover)
+        menu_art.draw_fs_button(surf, self.fs_rect, self.fs_hover)
 
     def _draw_button_block(self, surf) -> None:
         """Отдельная плитка-пульт под сеткой кнопок-пиктограмм 3×2."""
@@ -770,10 +804,11 @@ class GameScene:
         pygame.draw.rect(surf, theme.BORDER, rect, 1, border_radius=12)
 
     def _draw_player_tile(self, surf, color, rect) -> None:
-        """Тайл игрока в полосе из двух: камень, счёт пленных, часы.
+        """Тайл игрока в полосе из двух: камень, счёт пленных.
 
         Чей ход — подсвечен неоновой рамкой цвета камня; без текстовых
-        подписей — роль играют сам камень и цвет свечения.
+        подписей — роль играют сам камень и цвет свечения. Часы (если
+        заданы) рисуются отдельно, над тайлом.
         """
         rect = pygame.Rect(rect)
         active = self.game.turn == color and not self.game.is_over
@@ -790,15 +825,16 @@ class GameScene:
         n = self.game.captures[color]
         theme.draw_text(surf, str(n), (rect.centerx, rect.bottom - 52), 30,
                         glow, bold=True, center=True)
-        theme.draw_text(surf, _captives_caption(n),
+        theme.draw_text(surf, _captives_caption(n, self.lang),
                         (rect.centerx, rect.bottom - 20), 12, theme.TEXT_DIM,
                         center=True)
         if self.timer:
+            # часы — над тайлом игрока; без таймера в конфиге не рисуются
             clock = self.timer.clocks[color]
             tcolor = theme.NEON_AMBER if clock.in_byo_yomi else theme.TEXT
             img = theme.font(18, True).render(clock.format(), True, tcolor)
-            surf.blit(img, img.get_rect(topright=(rect.right - 12,
-                                                  rect.top + 12)))
+            surf.blit(img, img.get_rect(centerx=rect.centerx,
+                                        bottom=rect.top - 8))
 
     def _draw_status_tile(self, surf, rect) -> None:
         """Верхний тайл панели: рамка-«линия» магентой, как разделитель.
@@ -841,14 +877,16 @@ class GameScene:
 
     def _result_text(self) -> str:
         res = self.game.result or "?"
-        winner = {"B": "чёрных", "W": "белых"}.get(res[0], "")
+        winner = tr(self.lang,
+                    {"B": "side.black", "W": "side.white"}.get(res[0], "?"))
         if "+R" in res:
-            return f"Победа {winner} — сдача"
+            return tr(self.lang, "end.resign", winner=winner)
         if "+T" in res:
-            return f"Победа {winner} — время вышло"
+            return tr(self.lang, "end.time", winner=winner)
         if res == "0":
-            return "Ничья"
-        return f"Победа {winner} ({res.split('+')[1]})"
+            return tr(self.lang, "end.draw")
+        return tr(self.lang, "end.score", winner=winner,
+                  margin=res.split("+")[1])
 
     def _draw_end_overlay(self, surf) -> None:
         w, h = 460, 260
@@ -859,7 +897,7 @@ class GameScene:
         surf.blit(overlay, (0, 0))
         pygame.draw.rect(surf, theme.MENU_PANEL, rect, border_radius=12)
         pygame.draw.rect(surf, theme.NEON_CYAN, rect, 2, border_radius=12)
-        theme.draw_glow(surf, "Партия завершена",
+        theme.draw_glow(surf, tr(self.lang, "status.over"),
                         (rect.centerx, rect.top + 40), 26, theme.NEON_CYAN,
                         center=True)
         theme.draw_text(surf, self._result_text(), (rect.centerx, rect.top + 92),
@@ -869,11 +907,13 @@ class GameScene:
             scores = self.game.score()
             theme.draw_text(
                 surf,
-                f"Чёрные: {scores[BLACK]:g}   Белые: {scores[WHITE]:g} (с коми)",
+                tr(self.lang, "end.scores", b=f"{scores[BLACK]:g}",
+                   w=f"{scores[WHITE]:g}"),
                 (rect.centerx, rect.top + 130), 19, theme.TEXT_DIM, center=True,
             )
         self.buttons["menu"].rect = pygame.Rect(0, 0, 220, 48)
         self.buttons["menu"].rect.center = (rect.centerx, rect.bottom - 52)
+        self.buttons["menu"].show_label = False  # только домик, по центру
         self.buttons["menu"].draw(surf)
 
     def _draw_undo_prompt(self, surf) -> None:
@@ -882,12 +922,14 @@ class GameScene:
         rect.center = (theme.WINDOW_W // 2 - 60, theme.WINDOW_H // 2)
         pygame.draw.rect(surf, theme.MENU_PANEL, rect, border_radius=12)
         pygame.draw.rect(surf, theme.NEON_CYAN, rect, 2, border_radius=12)
-        theme.draw_text(surf, "Соперник просит отменить ход.",
+        theme.draw_text(surf, tr(self.lang, "undo.ask"),
                         (rect.centerx, rect.top + 46), 21, theme.TEXT, center=True)
-        theme.draw_text(surf, "Принять?",
+        theme.draw_text(surf, tr(self.lang, "undo.accept"),
                         (rect.centerx, rect.top + 80), 19, theme.TEXT_DIM, center=True)
-        self._undo_yes = Button((rect.centerx - 150, rect.bottom - 64, 130, 44), "Да", 20)
-        self._undo_no = Button((rect.centerx + 20, rect.bottom - 64, 130, 44), "Нет", 20)
+        self._undo_yes = Button((rect.centerx - 150, rect.bottom - 64, 130, 44),
+                                tr(self.lang, "undo.yes"), 20)
+        self._undo_no = Button((rect.centerx + 20, rect.bottom - 64, 130, 44),
+                               tr(self.lang, "undo.no"), 20)
         self._undo_yes.draw(surf)
         self._undo_no.draw(surf)
 

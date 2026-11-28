@@ -559,3 +559,51 @@ def test_edge_stone_glow_stays_inside_board(screen):
     for dx in (-6, -10, -14):  # между телом доски и рамкой — чисто
         x = rect.left + dx
         assert surf.get_at((x, int(cy))) == surf_empty.get_at((x, int(cy)))
+
+
+def test_war_easter_egg_modal(screen):
+    """Пасхалка: серия кликов по верхнему чёрному камню открывает модалку
+    о войне самурая и ронина; закрывает её только кнопка призыва к битве."""
+    scene = MenuScene()
+    pos = scene.art.top_black_stone_rect(scene.time).center
+    for _ in range(4):
+        click(scene, pos)
+    assert not scene.war_open  # четырёх кликов мало
+    click(scene, pos)
+    assert scene.war_open
+    for _ in range(170):  # дуэль тикает — герои атакуют по очереди
+        scene.handle([], 0.016)
+    move(scene, scene._war_fight_rect().center)  # ховер кнопки битвы
+    scene.draw(screen)
+    click(scene, (10, 10))  # клик мимо — модалка остаётся
+    assert scene.war_open
+    click(scene, scene._war_fight_rect().center)
+    assert not scene.war_open
+    # клики с паузой больше окна не накапливаются
+    for _ in range(4):
+        click(scene, pos)
+        scene.handle([], 3.0)
+    assert not scene.war_open
+
+
+def test_game_scene_in_english(screen):
+    """Язык English в меню — вся партия на английском (кроме ГО-ТРЕНАЖЁР)."""
+    scene = MenuScene()
+    click(scene, scene.lang_rect.center)  # -> en
+    game = _hotseat_scene()
+    assert game.message == "Black to move"
+    game._try_local_play(Point(4, 4))
+    assert game.message == "White to move #2"
+    game._try_local_play(Point(4, 4))  # занято — недопустимый ход
+    assert game.message.startswith("Illegal move")
+    game._try_local_play(None)
+    game._try_local_play(None)  # два паса — конец партии
+    game.handle([], 0.016)
+    assert game.message == "Game over"
+    assert "wins" in game._result_text()
+    move(game, game.fs_rect.center)  # ховер Alt+Enter и отрисовка панели
+    game.draw(screen)
+    click(game, game.fs_rect.center)  # постит синтетический Alt+Enter
+    keys = [e for e in pygame.event.get() if e.type == pygame.KEYDOWN]
+    assert any(e.key in (pygame.K_RETURN, pygame.K_KP_ENTER)
+               and e.mod & pygame.KMOD_ALT for e in keys)

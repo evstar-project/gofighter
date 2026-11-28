@@ -6,10 +6,14 @@
 список кейфреймов с плавной интерполяцией; реестр ANIMATIONS — данные,
 не код.
 
-Стиль — пиксель-арт (как в Songs of Conquest): скелет рендерится в
+Стиль — пиксель-арт (как в Songs of Conquest): чиби-самурай в ламеллярном
+доспехе — кабуто с маэдатэ-полумесяцем, квадратные содэ, хакама-колокол,
+в базовой стойке катана поднята вверх. Скелет рендерится в
 низкоразмерный буфер (рост фигуры PIX_H пикселей) ограниченной палитрой
 без сглаживания и растягивается nearest-neighbor — пиксели остаются
-чёткими. Чёрные — циановая палитра, белые — магентовая.
+чёткими. Стороны различаются не только палитрой: чёрный (циан) — классика
+с открытым лицом, белый (магента) — «ронин»: острый шлем с рогом назад,
+маска вместо лица, округлые содэ, знамя-сашимоно, розоватое лезвие.
 """
 
 from __future__ import annotations
@@ -25,14 +29,15 @@ from . import theme
 Point2 = tuple[float, float]
 Pose = dict[str, Point2]
 
-# Исходная боевая стойка; катана — отрезок hand_f → sword.
+# Исходная боевая стойка: широкая, катана поднята вверх перед собой
+# (как на референсе); катана — отрезок hand_f → sword.
 BASE: Pose = {
     "hip": (0.00, 0.48), "chest": (0.02, 0.66), "head": (0.04, 0.80),
     "elbow_f": (0.11, 0.56), "hand_f": (0.16, 0.44),
     "elbow_b": (-0.08, 0.56), "hand_b": (-0.05, 0.44),
-    "knee_f": (0.07, 0.26), "foot_f": (0.12, 0.01),
-    "knee_b": (-0.07, 0.25), "foot_b": (-0.12, 0.02),
-    "sword": (0.36, 0.12),
+    "knee_f": (0.10, 0.26), "foot_f": (0.17, 0.01),
+    "knee_b": (-0.10, 0.25), "foot_b": (-0.17, 0.02),
+    "sword": (0.30, 0.98),
 }
 
 
@@ -59,7 +64,7 @@ ANIMATIONS: dict[str, Anim] = {
     "idle": Anim((
         (0.0, _pose()),
         (1.2, _pose(chest=(0.02, 0.67), head=(0.04, 0.81),
-                    sword=(0.37, 0.11))),
+                    sword=(0.31, 0.99))),
         (2.4, _pose()),
     ), loop=True),
     "meditate": Anim((
@@ -224,8 +229,10 @@ PALETTES: dict[int, dict[str, tuple[int, int, int]]] = {
     WHITE: {"outline": (46, 10, 38), "shade": (120, 26, 92),
             "base": (225, 55, 175), "light": (255, 175, 230)},
 }
-ACCENT = theme.NEON_AMBER  # янтарь: гребень, цуба, искры
+ACCENT = theme.NEON_AMBER  # янтарь: крепление маэдатэ, узел оби, цуба, искры
 BLADE = (235, 245, 255)    # лезвие катаны
+SKIN = (224, 186, 140)     # кожа лица, кистей и стоп
+HANDLE = (64, 44, 34)      # рукоять катаны
 
 
 def _pose_at(anim: Anim, t: float) -> Pose:
@@ -326,45 +333,64 @@ class Samurai:
 
         j = {name: pt(p) for name, p in pose.items()}
         self._draw_trail(pix, pal, pt)
-        # хакама — трапеция от пояса к коленям
         hip = pose["hip"]
-        skirt = [pt((hip[0] - 0.09, hip[1] + 0.03)),
-                 pt((hip[0] + 0.09, hip[1] + 0.03)),
-                 pt((pose["knee_f"][0] + 0.05, pose["knee_f"][1] - 0.05)),
-                 pt((pose["knee_b"][0] - 0.05, pose["knee_b"][1] - 0.05))]
+        if self.color == WHITE:  # сашимоно — знамя на древке за спиной
+            top = pt((hip[0] - 0.10, hip[1] + 0.44))  # -x в pose = за спиной
+            pygame.draw.line(pix, HANDLE, j["hip"], top, 2)
+            pygame.draw.rect(pix, pal["outline"], (top[0], top[1], 10, 8))
+            pygame.draw.rect(pix, pal["light"], (top[0] + 1, top[1] + 1, 8, 6))
+            pix.set_at((top[0] + 5, top[1] + 4), ACCENT)
+        # ноги: дальняя — теневым тоном, ближняя — базовым
+        self._limb(pix, j["hip"], j["knee_b"], pal, w=9, inner="shade")
+        self._limb(pix, j["knee_b"], j["foot_b"], pal, w=8, inner="shade")
+        self._limb(pix, j["hip"], j["knee_f"], pal, w=9)
+        self._limb(pix, j["knee_f"], j["foot_f"], pal, w=8)
+        # хакама — мешковатые штаны: колокол от пояса почти до щиколоток
+        # с разрезом между ногами (низ кроим по 70% длины голени)
+
+        def hem(knee, foot, sign):
+            return (knee[0] + (foot[0] - knee[0]) * 0.7 + sign * 0.08,
+                    knee[1] + (foot[1] - knee[1]) * 0.7)
+
+        hem_f = hem(pose["knee_f"], pose["foot_f"], 1)
+        hem_b = hem(pose["knee_b"], pose["foot_b"], -1)
+        skirt = [pt((hip[0] - 0.12, hip[1] + 0.04)),
+                 pt((hip[0] + 0.12, hip[1] + 0.04)),
+                 pt(hem_f), pt((hip[0], hip[1] - 0.20)), pt(hem_b)]
         pygame.draw.polygon(pix, pal["outline"], skirt)
-        inner = [pt((hip[0] - 0.06, hip[1] + 0.01)),
-                 pt((hip[0] + 0.06, hip[1] + 0.01)),
-                 pt((pose["knee_f"][0] + 0.03, pose["knee_f"][1] - 0.06)),
-                 pt((pose["knee_b"][0] - 0.03, pose["knee_b"][1] - 0.06))]
+        inner = [pt((hip[0] - 0.09, hip[1] + 0.02)),
+                 pt((hip[0] + 0.09, hip[1] + 0.02)),
+                 pt((hem_f[0] - 0.02, hem_f[1] + 0.01)),
+                 pt((hip[0], hip[1] - 0.17)),
+                 pt((hem_b[0] + 0.02, hem_b[1] + 0.01))]
         pygame.draw.polygon(pix, pal["shade"], inner)
-        self._bone(pix, j["hip"], j["knee_f"], pal)
-        self._bone(pix, j["knee_f"], j["foot_f"], pal)
-        self._bone(pix, j["hip"], j["knee_b"], pal)
-        self._bone(pix, j["knee_b"], j["foot_b"], pal)
+        if self.color == WHITE:  # светлая кайма подола
+            crotch = pt((hip[0], hip[1] - 0.20))
+            pygame.draw.line(pix, pal["light"], pt(hem_f), crotch, 1)
+            pygame.draw.line(pix, pal["light"], crotch, pt(hem_b), 1)
+        waist = pt((hip[0], hip[1] + 0.02))
+        for hem_pt in (hem_f, hem_b):  # складки
+            pygame.draw.line(pix, pal["outline"], waist, pt(hem_pt), 1)
         for foot in (j["foot_f"], j["foot_b"]):  # сандалии
-            pygame.draw.line(pix, pal["outline"], (foot[0] - 2, foot[1] + 1),
-                             (foot[0] + 3, foot[1] + 1), 2)
-        self._bone(pix, j["hip"], j["chest"], pal, w=6)
-        # оби — пояс с янтарным узлом
-        pygame.draw.line(pix, pal["outline"], (j["hip"][0] - 4, j["hip"][1]),
-                         (j["hip"][0] + 4, j["hip"][1]), 3)
-        pix.set_at((j["hip"][0] + face, j["hip"][1]), ACCENT)
-        # содэ — наплечник со стороны доски
-        sode = (j["chest"][0] + face * 2 - 3, j["chest"][1] - 2, 7, 5)
-        pygame.draw.rect(pix, pal["outline"], sode)
-        pygame.draw.rect(pix, pal["shade"], sode, 1)
-        # ножны (сая) за поясом
-        pygame.draw.line(pix, pal["outline"], j["hip"], pt((-0.16, 0.44)), 2)
-        self._bone(pix, j["chest"], j["elbow_b"], pal)
-        self._bone(pix, j["elbow_b"], j["hand_b"], pal)
-        self._bone(pix, j["chest"], j["elbow_f"], pal)
-        self._bone(pix, j["elbow_f"], j["hand_f"], pal)
-        for hand in (j["hand_f"], j["hand_b"]):  # кисти рук
-            pygame.draw.rect(pix, pal["light"],
-                             (hand[0] - 1, hand[1] - 1, 3, 3))
-        self._bone(pix, j["chest"], j["head"], pal)  # шея
-        self._draw_head(pix, j["head"], pal, face)
+            pygame.draw.rect(pix, pal["outline"], (foot[0] - 4, foot[1], 9, 3))
+            pygame.draw.rect(pix, SKIN, (foot[0] - 3, foot[1], 7, 1))
+        # торс — ламеллярный доспех с поясом-оби
+        self._limb(pix, j["hip"], j["chest"], pal, w=12)
+        self._draw_lacing(pix, j["hip"], j["chest"], pal)
+        pygame.draw.line(pix, pal["outline"], (j["hip"][0] - 6, j["hip"][1]),
+                         (j["hip"][0] + 6, j["hip"][1]), 3)
+        pygame.draw.rect(pix, ACCENT, (j["hip"][0] + face - 1,
+                                       j["hip"][1] - 1, 3, 3))  # узел оби
+        # руки: дальняя темнее; кисти — кожа
+        self._limb(pix, j["chest"], j["elbow_b"], pal, w=6, inner="shade")
+        self._limb(pix, j["elbow_b"], j["hand_b"], pal, w=5, inner="shade")
+        self._limb(pix, j["chest"], j["elbow_f"], pal, w=6)
+        self._limb(pix, j["elbow_f"], j["hand_f"], pal, w=5)
+        for hand in (j["hand_f"], j["hand_b"]):
+            pygame.draw.rect(pix, SKIN, (hand[0] - 2, hand[1] - 2, 4, 4))
+        self._draw_sode(pix, j["chest"], pal, face)
+        self._limb(pix, j["chest"], j["head"], pal, w=5)  # шея
+        self._draw_kabuto(pix, j["head"], pal, face)
         self._draw_katana(pix, j["hand_f"], j["sword"], pal)
         if self._anim == "defense" and 0.18 <= self._t <= 0.5:
             self._draw_sparks(pix, j["hand_f"], j["sword"])
@@ -374,34 +400,106 @@ class Samurai:
             pix, (round(pix.get_width() * k), round(pix.get_height() * k)))
         surf.blit(out, (x - round(self._pox * k), y - round(self._poy * k)))
 
-    def _bone(self, pix: pygame.Surface, a, b, pal, w: int = 4) -> None:
-        """Кость спрайта: контурная линия + базовый цвет внутри."""
+    def _limb(self, pix: pygame.Surface, a, b, pal, w: int,
+              inner: str = "base") -> None:
+        """Сегмент спрайта: толстая контурная линия + заливка внутри."""
         pygame.draw.line(pix, pal["outline"], a, b, w)
-        pygame.draw.line(pix, pal["base"], a, b, max(1, w - 2))
+        pygame.draw.line(pix, pal[inner], a, b, max(1, w - 3))
 
-    def _draw_head(self, pix: pygame.Surface, head, pal, face: int) -> None:
+    def _draw_lacing(self, pix: pygame.Surface, hip, chest, pal) -> None:
+        """Шнуровка доспеха — тёмные поперечные полосы на торсе."""
+        dx, dy = chest[0] - hip[0], chest[1] - hip[1]
+        ln = max(1.0, (dx * dx + dy * dy) ** 0.5)
+        nx, ny = -dy / ln, dx / ln
+        for k in (0.30, 0.55, 0.80):
+            cx, cy = hip[0] + dx * k, hip[1] + dy * k
+            pygame.draw.line(pix, pal["outline"],
+                             (round(cx - nx * 5), round(cy - ny * 5)),
+                             (round(cx + nx * 5), round(cy + ny * 5)), 1)
+
+    def _draw_sode(self, pix: pygame.Surface, chest, pal, face: int) -> None:
+        """Наплечники: у чёрного — квадратные пластины, у белого — округлые."""
+        for sign, tone in ((1, "base"), (-1, "shade")):
+            cx, cy = chest[0] + sign * face * 6, chest[1] + 1
+            if self.color == WHITE:
+                pygame.draw.circle(pix, pal["outline"], (cx, cy), 5)
+                pygame.draw.circle(pix, pal[tone], (cx, cy), 4)
+                pix.set_at((cx - 1, cy - 3), pal["light"])
+            else:
+                pygame.draw.rect(pix, pal["outline"], (cx - 5, cy - 4, 10, 8))
+                pygame.draw.rect(pix, pal[tone], (cx - 4, cy - 3, 8, 6))
+                pygame.draw.line(pix, pal["light"],
+                                 (cx - 4, cy - 3), (cx + 4, cy - 3), 1)
+
+    def _draw_kabuto(self, pix: pygame.Surface, head, pal, face: int) -> None:
+        """У чёрного — кабуто с маэдатэ-полумесяцем: кольцо рисуем до купола,
+        его низ прячется под куполом и читается как рог-U, как на референсе.
+        У белого — свой шлем (см. _draw_kabuto_ronin)."""
+        if self.color == WHITE:
+            self._draw_kabuto_ronin(pix, head, pal, face)
+            return
         hx, hy = head
-        r = 6
-        # кабуто: купол шлема, лицо выглядывает из-под него
-        pygame.draw.circle(pix, pal["outline"], (hx, hy - 1), r)
-        pygame.draw.circle(pix, pal["shade"], (hx, hy - 1), r - 1)
-        pygame.draw.circle(pix, pal["base"], (hx + face, hy + 2), r - 3)
-        # визор-глаза и менпо (маска на нижней части лица)
-        pix.set_at((hx + face * 1, hy + 1), pal["light"])
-        pix.set_at((hx + face * 3, hy + 1), pal["light"])
-        pygame.draw.line(pix, pal["outline"], (hx + face, hy + 3),
-                         (hx + face * 3, hy + 3), 1)
-        # рога-кувагата и янтарный гребень
+        pygame.draw.circle(pix, pal["outline"], (hx, hy - 11), 9, 5)
+        pygame.draw.circle(pix, pal["light"], (hx, hy - 11), 8, 3)
+        # купол: контур, тень, база со смещением к лицу — простой объём
+        pygame.draw.circle(pix, pal["outline"], (hx, hy - 2), 9)
+        pygame.draw.circle(pix, pal["shade"], (hx, hy - 2), 8)
+        pygame.draw.circle(pix, pal["base"], (hx + face, hy - 1), 7)
+        # янтарное крепление гребня
+        pygame.draw.rect(pix, ACCENT, (hx - 1, hy - 10, 3, 2))
+        # поля шлема и боковые «крылья» фукигаэси
+        pygame.draw.line(pix, pal["outline"], (hx - 8, hy + 2),
+                         (hx + 8, hy + 2), 2)
         for dx in (-1, 1):
-            pygame.draw.line(pix, pal["light"], (hx + dx * 2, hy - r + 2),
-                             (hx + dx * 5, hy - r - 4), 1)
-        pygame.draw.line(pix, ACCENT, (hx, hy - r + 1),
-                         (hx + face, hy - r - 5), 2)
+            pygame.draw.line(pix, pal["light"], (hx + dx * 7, hy + 1),
+                             (hx + dx * 10, hy - 3), 2)
+        # лицо в проёме шлема: кожа, янтарные глаза, менпо
+        pygame.draw.rect(pix, SKIN, (hx - 4, hy + 3, 9, 4))
+        for dx in (1, 4):
+            pix.set_at((hx + face * dx, hy + 4), ACCENT)
+        pygame.draw.line(pix, pal["outline"], (hx - 3, hy + 6),
+                         (hx + 4, hy + 6), 1)
+
+    def _draw_kabuto_ronin(self, pix: pygame.Surface, head, pal,
+                           face: int) -> None:
+        """Шлем белого самурая: гладкий острый купол с длинным рогом назад,
+        лицо скрыто маской со светящимися глазами — контраст с открытым
+        кабуто чёрного."""
+        hx, hy = head
+        # рог: два сегмента дугой назад-вверх
+        base, mid, tip = (hx - face, hy - 9), (hx - face * 6, hy - 15), \
+            (hx - face * 8, hy - 21)
+        for w, col in ((4, pal["outline"]), (2, pal["light"])):
+            pygame.draw.line(pix, col, base, mid, w)
+            pygame.draw.line(pix, col, mid, tip, w)
+        # острый купол: контур, тень, база со смещением к лицу
+        pygame.draw.circle(pix, pal["outline"], (hx, hy - 2), 8)
+        pygame.draw.polygon(pix, pal["outline"],
+                            [(hx - 7, hy - 5), (hx + 7, hy - 5), (hx, hy - 12)])
+        pygame.draw.circle(pix, pal["shade"], (hx, hy - 2), 7)
+        pygame.draw.polygon(pix, pal["shade"],
+                            [(hx - 5, hy - 5), (hx + 5, hy - 5), (hx, hy - 10)])
+        pygame.draw.circle(pix, pal["base"], (hx + face, hy - 1), 6)
+        # поля шлема
+        pygame.draw.line(pix, pal["outline"], (hx - 7, hy + 2),
+                         (hx + 7, hy + 2), 2)
+        # маска вместо лица: тёмная, со светящимися глазами
+        pygame.draw.rect(pix, pal["shade"], (hx - 4, hy + 3, 9, 4))
+        for dx in (1, 4):
+            pix.set_at((hx + face * dx, hy + 4), pal["light"])
+        pygame.draw.line(pix, pal["outline"], (hx - 3, hy + 6),
+                         (hx + 4, hy + 6), 1)
 
     def _draw_katana(self, pix: pygame.Surface, hand, tip, pal) -> None:
+        blade = BLADE if self.color == BLACK else (255, 214, 244)
+        dx, dy = tip[0] - hand[0], tip[1] - hand[1]
+        ln = max(1.0, (dx * dx + dy * dy) ** 0.5)
+        ux, uy = dx / ln, dy / ln
+        butt = (round(hand[0] - ux * 6), round(hand[1] - uy * 6))
+        pygame.draw.line(pix, HANDLE, butt, hand, 3)  # рукоять
         pygame.draw.line(pix, pal["outline"], hand, tip, 3)
-        pygame.draw.line(pix, BLADE, hand, tip, 2)
-        pygame.draw.rect(pix, ACCENT, (hand[0] - 1, hand[1] - 1, 3, 3))
+        pygame.draw.line(pix, blade, hand, tip, 2)
+        pygame.draw.rect(pix, ACCENT, (hand[0] - 1, hand[1] - 1, 3, 3))  # цуба
 
     def _draw_trail(self, pix: pygame.Surface, pal, pt) -> None:
         """След катаны — дизерингованные квадратики по пути кончика."""

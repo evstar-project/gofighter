@@ -20,7 +20,7 @@ import pygame
 from .. import sgf
 from ..engine.core import BLACK, WHITE
 from ..timer import ClockSettings
-from . import chiptune, glossary, menu_art, theme
+from . import chiptune, glossary, menu_art, samurai, theme
 from .common import SAVES_DIR, GameConfig
 from .i18n import tr
 
@@ -54,6 +54,10 @@ MAX_LOAD_ROWS = 10  # столько сохранений помещается �
 LIB_PANEL_W = 780  # модалка библиотеки терминов (уменьшается под малое окно)
 LIB_PANEL_H = 560
 LIB_LINE_H = {"term": 28, "def": 22, "gap": 12}  # высоты строк словаря
+WAR_CLICKS = 5       # пасхалка: столько кликов по верхнему чёрному камню
+WAR_CLICK_WINDOW = 2.0  # секунд между кликами, иначе счётчик сгорает
+WAR_PANEL_W = 640
+WAR_PANEL_H = 560
 
 
 def _config_dir() -> Path:
@@ -207,6 +211,13 @@ class MenuScene:
         self.library_open = False  # модалка библиотеки терминов
         self.lib_scroll = 0.0
         self.lib_max_scroll = 0.0  # пересчитывается при отрисовке модалки
+        # пасхалка: модалка о вечной войне самурая и ронина
+        self.war_open = False
+        self._stone_clicks = 0
+        self._stone_click_at = -WAR_CLICK_WINDOW
+        self._war_samurai: dict[int, samurai.Samurai] | None = None  # лениво
+        self._war_time = 0.0
+        self._war_round = 0
         self._load_entries: list[tuple[Path, str]] | None = None  # ленивый кэш
         art_x = ART_X
         self.art = menu_art.MenuArt(
@@ -405,6 +416,8 @@ class MenuScene:
         target = 1.0 if self.open_group else 0.0
         self.fly_anim = max(0.0, min(1.0,
                                      self.fly_anim + (6 if target else -10) * dt))
+        if self.war_open:
+            self._update_war(dt)
         for event in events:
             if event.type == pygame.MOUSEMOTION:
                 self.mouse = event.pos
@@ -418,12 +431,37 @@ class MenuScene:
                                                - event.y * 46))
             elif event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE:
-                    if self.library_open:
+                    if self.war_open:
+                        self.war_open = False
+                    elif self.library_open:
                         self.library_open = False
                     elif self.open_group:
                         self.open_group = None
 
+    def _update_war(self, dt: float) -> None:
+        """Дуэль в модалке: герои по очереди атакуют друг друга."""
+        self._war_time += dt
+        if self._war_time >= 2.6:
+            self._war_time = 0.0
+            self._war_round += 1
+            atk, dfn = (BLACK, WHITE) if self._war_round % 2 else (WHITE, BLACK)
+            self._war_samurai[atk].play("attack")
+            self._war_samurai[dfn].play("defense")
+        for sam in self._war_samurai.values():
+            sam.update(dt)
+
     def _update_hover(self) -> None:
+        if self.war_open:  # модалка перехватывает мышь — живёт её кнопка
+            self.hover_item = None
+            self.hover_option = None
+            self.hover_delete = False
+            self.start_hover = self.load_hover = self.quit_hover = False
+            self.music_hover = self.melody_hover = self.lang_hover = False
+            self.fs_hover = self.library_hover = False
+            self.lib_close_hover = False
+            self.war_fight_hover = \
+                self._war_fight_rect().collidepoint(self.mouse)
+            return
         if self.library_open:  # модалка перехватывает мышь — живёт её крестик
             self.hover_item = None
             self.hover_option = None
@@ -553,8 +591,77 @@ class MenuScene:
         height = sum(LIB_LINE_H[kind] for _, kind in lines)
         return lines, height
 
+    # --------------------------------------------------- пасхалка: вечная война
+
+    def _open_war(self) -> None:
+        if self._war_samurai is None:
+            # герои — те же спрайты, что у доски: самурай и ронин лицом друг
+            # к другу (чёрный смотрит вправо, белый — влево)
+            self._war_samurai = {BLACK: samurai.Samurai(BLACK, 172),
+                                 WHITE: samurai.Samurai(WHITE, 172)}
+        self.open_group = None  # панель настроек не живёт под модалкой
+        self.war_open = True
+        self._war_time = 0.0
+        self._war_round = 0
+
+    def _war_rect(self) -> pygame.Rect:
+        """Панель модалки по центру окна, на малых окнах — с полями."""
+        w = min(WAR_PANEL_W, theme.WINDOW_W - 120)
+        h = min(WAR_PANEL_H, theme.WINDOW_H - 80)
+        return pygame.Rect((theme.WINDOW_W - w) // 2,
+                           (theme.WINDOW_H - h) // 2, w, h)
+
+    def _war_fight_rect(self) -> pygame.Rect:
+        panel = self._war_rect()
+        rect = pygame.Rect(0, 0, 260, 52)
+        rect.center = (panel.centerx, panel.bottom - 48)
+        return rect
+
+    def _draw_war(self, surf) -> None:
+        """Модалка пасхалки: герои, легенда войны и кнопка призыва к битве."""
+        dim = pygame.Surface((theme.WINDOW_W, theme.WINDOW_H), pygame.SRCALPHA)
+        dim.fill((4, 6, 14, 190))
+        surf.blit(dim, (0, 0))
+        panel = self._war_rect()
+        pygame.draw.rect(surf, theme.MENU_PANEL, panel, border_radius=14)
+        pygame.draw.rect(surf, theme.NEON_MAGENTA, panel, 2, border_radius=14)
+        theme.draw_glow(surf, tr(self.lang, "war.title"),
+                        (panel.centerx, panel.top + 42), 30, theme.NEON_AMBER,
+                        center=True)
+        heroes_y = panel.top + 300
+        left_x, right_x = panel.left + 150, panel.right - 150
+        self._war_samurai[BLACK].draw(surf, left_x, heroes_y)
+        self._war_samurai[WHITE].draw(surf, right_x, heroes_y)
+        theme.draw_text(surf, tr(self.lang, "war.hero.black"),
+                        (left_x, heroes_y + 24), 17, theme.NEON_CYAN,
+                        bold=True, center=True)
+        theme.draw_text(surf, tr(self.lang, "war.hero.white"),
+                        (right_x, heroes_y + 24), 17, theme.NEON_MAGENTA,
+                        bold=True, center=True)
+        theme.draw_glow(surf, "VS", (panel.centerx, panel.top + 190), 32,
+                        theme.NEON_MAGENTA, center=True)
+        # легенда — по центру, перенос по словам
+        f = theme.font(16)
+        y = heroes_y + 54
+        for line in _wrap(f, tr(self.lang, "war.text"), panel.width - 110):
+            theme.draw_text(surf, line, (panel.centerx, y), 16, theme.TEXT,
+                            center=True)
+            y += 23
+        rect = self._war_fight_rect()
+        hovered = getattr(self, "war_fight_hover", False)
+        fill = (52, 38, 14) if hovered else (34, 24, 10)
+        pygame.draw.rect(surf, fill, rect, border_radius=10)
+        pygame.draw.rect(surf, theme.NEON_AMBER, rect, 2, border_radius=10)
+        color = theme.NEON_AMBER if hovered else (230, 200, 150)
+        theme.draw_text(surf, tr(self.lang, "war.fight"), rect.center, 22,
+                        color, bold=True, center=True)
+
     def _click(self, pos: tuple[int, int]) -> None:
         self.load_error = None  # любой клик гасит старую ошибку загрузки
+        if self.war_open:  # пасхалка закрывается кнопкой призыва к битве
+            if self._war_fight_rect().collidepoint(pos):
+                self.war_open = False
+            return
         if self.library_open:  # модалка: крестик или клик мимо панели закрывают
             if self._library_close_rect().collidepoint(pos) \
                     or not self._library_rect().collidepoint(pos):
@@ -611,6 +718,17 @@ class MenuScene:
             self.open_group = None if self.open_group == "load" else "load"
             self.fly_anim = min(self.fly_anim, 0.35)
             return
+        if self.art.top_black_stone_rect(self.time).collidepoint(pos):
+            # пасхалка: серия быстрых кликов по верхнему чёрному камню
+            if self.time - self._stone_click_at > WAR_CLICK_WINDOW:
+                self._stone_clicks = 0
+            self._stone_click_at = self.time
+            self._stone_clicks += 1
+            if self._stone_clicks >= WAR_CLICKS:
+                self._stone_clicks = 0
+                self._open_war()
+            return
+        self._stone_clicks = 0
         self.open_group = None  # клик мимо — закрыть панель
 
     # ---------------------------------------------------------------- запуск
@@ -670,6 +788,8 @@ class MenuScene:
             self._draw_flyout(surf)
         if self.library_open:
             self._draw_library(surf)  # модалка — последней, поверх всего
+        if self.war_open:
+            self._draw_war(surf)  # пасхалка — тоже поверх всего
 
     def _glow_text(self, surf, text: str, pos, size: int, color, bold=True):
         return theme.draw_glow(surf, text, pos, size, color, bold)
@@ -830,28 +950,9 @@ class MenuScene:
                         bold=True, center=True)
 
     def _draw_fs_button(self, surf) -> None:
-        """Alt+Enter: четыре уголка «во весь экран» + подсказка-комбинация.
-        Панель и рамка видны только при наведении — как у музыки и языка."""
-        hovered = getattr(self, "fs_hover", False)
-        rect = self.fs_rect
-        if hovered:
-            pygame.draw.rect(surf, theme.MENU_PANEL, rect, border_radius=9)
-            pygame.draw.rect(surf, theme.NEON_MAGENTA, rect, 1,
-                             border_radius=9)
-        color = theme.NEON_CYAN if hovered else theme.TEXT_DIM
-        label = "Alt+Enter"
-        f = theme.font(16)
-        icon_w, gap = 24, 8
-        gx = rect.centerx - (icon_w + gap + f.size(label)[0]) // 2
-        ix, iy = gx + icon_w // 2, rect.centery
-        # четыре уголка экрана: вершины снаружи, плечи внутрь
-        a = 6  # длина плеча уголка
-        for dx, dy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
-            cx, cy = ix + dx * 9, iy + dy * 9
-            pygame.draw.line(surf, color, (cx, cy), (cx - dx * a, cy), 2)
-            pygame.draw.line(surf, color, (cx, cy), (cx, cy - dy * a), 2)
-        img = f.render(label, True, color)
-        surf.blit(img, img.get_rect(left=gx + icon_w + gap, centery=rect.centery))
+        """Alt+Enter — общая с игровой сценой кнопка (menu_art)."""
+        menu_art.draw_fs_button(surf, self.fs_rect,
+                                getattr(self, "fs_hover", False))
 
     def _draw_divider(self, surf) -> None:
         h = theme.WINDOW_H
