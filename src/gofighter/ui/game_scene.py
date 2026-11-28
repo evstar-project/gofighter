@@ -17,8 +17,9 @@ from ..bot import choose_move, hint
 from ..engine.core import BLACK, WHITE, Point, other
 from ..engine.game import Game, IllegalMoveError
 from ..timer import MatchTimer
-from . import menu_art, samurai, theme
+from . import chiptune, menu_art, samurai, theme
 from .common import SAVES_DIR, GameConfig
+from .menu import load_settings, save_settings
 from .widgets import Button
 
 HOSHI = {
@@ -26,6 +27,125 @@ HOSHI = {
     13: [(3, 3), (3, 9), (9, 3), (9, 9), (6, 6)],
     19: [(r, c) for r in (3, 9, 15) for c in (3, 9, 15)],
 }
+
+# отступы панели-дашборда: статус сверху, полоса игроков, блок кнопок
+PANEL_PAD = 20
+TILE_GAP = 52
+
+
+def _icon_pass(surf, cx, cy, color) -> None:
+    """Двойная стрелка вправо — пропуск хода."""
+    for dx in (-4, 5):
+        pygame.draw.polygon(surf, color,
+                            [(cx + dx - 4, cy - 8), (cx + dx - 4, cy + 8),
+                             (cx + dx + 5, cy)])
+
+
+def _icon_undo(surf, cx, cy, color) -> None:
+    """Стрелка назад с загибом — отмена хода."""
+    pygame.draw.lines(surf, color, False,
+                      [(cx + 10, cy + 7), (cx + 10, cy - 3), (cx - 7, cy - 3)], 2)
+    pygame.draw.polygon(surf, color,
+                        [(cx - 12, cy - 3), (cx - 5, cy - 8), (cx - 5, cy + 2)])
+
+
+def _icon_hint(surf, cx, cy, color) -> None:
+    """Лампочка — подсказка хода."""
+    pygame.draw.circle(surf, color, (cx, cy - 3), 8, 2)
+    pygame.draw.rect(surf, color, (cx - 4, cy + 6, 8, 3))
+    pygame.draw.line(surf, color, (cx - 3, cy + 11), (cx + 3, cy + 11), 2)
+    pygame.draw.line(surf, color, (cx, cy - 6), (cx, cy - 1), 1)  # нить накала
+
+
+def _icon_save(surf, cx, cy, color) -> None:
+    """Дискета — сохранение партии."""
+    pygame.draw.rect(surf, color, (cx - 10, cy - 10, 20, 20), 2, border_radius=2)
+    pygame.draw.rect(surf, color, (cx + 2, cy - 9, 7, 5))  # затвор
+    pygame.draw.rect(surf, color, (cx - 6, cy + 2, 12, 5), 1)  # окно метки
+
+
+def _icon_resign(surf, cx, cy, color) -> None:
+    """Белый флаг на древке — сдача."""
+    pygame.draw.line(surf, color, (cx - 8, cy - 11), (cx - 8, cy + 11), 2)
+    pygame.draw.polygon(surf, color,
+                        [(cx - 8, cy - 11), (cx + 10, cy - 7), (cx - 8, cy - 2)])
+
+
+def _icon_menu(surf, cx, cy, color) -> None:
+    """Дом — возврат в главное меню."""
+    pygame.draw.polygon(surf, color,
+                        [(cx - 11, cy - 1), (cx, cy - 11), (cx + 11, cy - 1)])
+    pygame.draw.rect(surf, color, (cx - 7, cy - 1, 14, 11), 2)
+    pygame.draw.rect(surf, color, (cx - 2, cy + 3, 4, 5))  # дверь
+
+
+BUTTON_ICONS = {
+    "pass": _icon_pass,
+    "undo": _icon_undo,
+    "hint": _icon_hint,
+    "save": _icon_save,
+    "resign": _icon_resign,
+    "menu": _icon_menu,
+}
+
+
+def _captives_caption(n: int) -> str:
+    """Склонение существительного «пленный»: 1 пленный, 2 и далее — пленных."""
+    return "пленный" if n % 10 == 1 and n % 100 != 11 else "пленных"
+
+
+class _IconButton:
+    """Неоновая кнопка-пиктограмма: иконка из примитивов + короткая подпись.
+
+    Тот же контракт, что у widgets.Button: handle(event), set_enabled, draw.
+    """
+
+    def __init__(self, key: str, rect, label: str):
+        self.key = key
+        self.rect = pygame.Rect(rect)
+        self.label = label
+        self.enabled = True
+        self.hovered = False
+
+    def set_enabled(self, enabled: bool) -> None:
+        self.enabled = enabled
+
+    def handle(self, event) -> bool:
+        """Вернуть True, если кликнули по включённой кнопке."""
+        return (
+            self.enabled
+            and event.type == pygame.MOUSEBUTTONDOWN
+            and event.button == 1
+            and self.rect.collidepoint(event.pos)
+        )
+
+    def draw(self, surf) -> None:
+        rect = self.rect
+        hover = self.enabled and self.hovered
+        fill = (24, 27, 44) if hover else (14, 16, 30)
+        pygame.draw.rect(surf, fill, rect, border_radius=9)
+        if hover:  # мягкий неоновый ореол вокруг ячейки
+            halo = pygame.Surface((rect.width + 28, rect.height + 28),
+                                  pygame.SRCALPHA)
+            cc = (halo.get_width() // 2, halo.get_height() // 2)
+            pygame.draw.rect(halo, (*theme.NEON_CYAN, 34),
+                             halo.get_rect().inflate(-8, -8), 3,
+                             border_radius=12)
+            pygame.draw.rect(halo, (*theme.NEON_CYAN, 16),
+                             halo.get_rect(), 2, border_radius=14)
+            surf.blit(halo, (rect.centerx - cc[0], rect.centery - cc[1]))
+            pygame.draw.rect(surf, theme.NEON_CYAN, rect, 2, border_radius=9)
+        else:
+            pygame.draw.rect(surf, theme.BORDER, rect, 1, border_radius=9)
+        color = theme.NEON_CYAN if self.enabled else (96, 100, 116)
+        # иконка — по центру ячейки (в зоне над подписью), подпись — по низу
+        BUTTON_ICONS[self.key](surf, rect.centerx,
+                               rect.top + max(11, (rect.height - 26) // 2),
+                               color)
+        lcolor = theme.TEXT if self.enabled else theme.TEXT_DIM
+        img = theme.font(12).render(self.label, True, lcolor)
+        surf.blit(img, img.get_rect(centerx=rect.centerx,
+                                    bottom=rect.bottom - 7))
 
 
 class GameScene:
@@ -54,6 +174,16 @@ class GameScene:
         self.undo_prompt = False
         self.message = "Чёрные ходят"
         self.disconnected = False
+        # музыка: состояние общее с меню — живёт в settings.json и chiptune;
+        # включённая в меню тема продолжает играть в партии
+        saved = load_settings()
+        self.music_on = saved["music_on"]
+        self.melody = saved["melody"]
+        chiptune.set_muted(not self.music_on)
+        if self.music_on:
+            chiptune.play_theme()
+        self.music_hover = False
+        self.melody_hover = False
         if loaded is not None:
             self._apply_loaded(loaded)
         self._relayout()
@@ -103,21 +233,62 @@ class GameScene:
     # ------------------------------------------------------------- кнопки
 
     def _build_buttons(self) -> None:
-        x = theme.WINDOW_W - theme.PANEL_W + 34
-        w = theme.PANEL_W - 68
-        y = theme.WINDOW_H - 316
+        x = theme.WINDOW_W - theme.PANEL_W + PANEL_PAD
+        w = theme.PANEL_W - 2 * PANEL_PAD  # 280
+        # дашборд сверху вниз: статус, полоса игроков, блок кнопок
+        self.status_rect = pygame.Rect(x, 20, w, 80)
+        tile_w = (w - 12) // 2
+        self.player_rects = {
+            BLACK: pygame.Rect(x, self.status_rect.bottom + TILE_GAP,
+                               tile_w, 200),
+            WHITE: pygame.Rect(x + tile_w + 12,
+                               self.status_rect.bottom + TILE_GAP,
+                               tile_w, 200),
+        }
+        self.button_block_rect = pygame.Rect(
+            x, self.player_rects[BLACK].bottom + TILE_GAP, w, 226)
         specs = [
-            ("pass", "Пас"),
-            ("undo", "Отмена"),
-            ("hint", "Подсказка"),
-            ("save", "Сохранить"),
-            ("resign", "Сдаться"),
-            ("menu", "В меню"),
+            ("pass", "Пас"), ("undo", "Отмена"), ("hint", "Подсказка"),
+            ("save", "Сохранить"), ("resign", "Сдаться"), ("menu", "В меню"),
         ]
         self.buttons = {}
-        for key, label in specs:
-            self.buttons[key] = Button((x, y, w, 42), label, 21)
-            y += 50
+        # ячейки 3×2, сетка отцентрована внутри блока по вертикали
+        inner_x = self.button_block_rect.left + 16
+        cw, ch, gap = 76, 86, 10
+        grid_h = 2 * ch + 14
+        inner_y = self.button_block_rect.top \
+            + (self.button_block_rect.height - grid_h) // 2
+        for i, (key, label) in enumerate(specs):
+            col, row = i % 3, i // 3
+            rect = pygame.Rect(inner_x + col * (cw + gap),
+                               inner_y + row * (ch + 14), cw, ch)
+            self.buttons[key] = _IconButton(key, rect, label)
+        # музыка и мелодия — как в меню, правый нижний угол панели
+        s = 36
+        self.music_rect = pygame.Rect(theme.WINDOW_W - 18 - s,
+                                      theme.WINDOW_H - 18 - s, s, s)
+        self.melody_rect = self.music_rect.move(-(s + 12), 0)
+
+    # ------------------------------------------------------ музыка (как в меню)
+
+    def _toggle_music(self) -> None:
+        self.music_on = not self.music_on
+        chiptune.set_muted(not self.music_on)
+        if self.music_on:
+            chiptune.play_theme()
+        self._save_music_settings()
+
+    def _next_melody(self) -> None:
+        self.melody = (self.melody + 1) % chiptune.theme_count()
+        chiptune.select_theme(self.melody)
+        self._save_music_settings()
+
+    def _save_music_settings(self) -> None:
+        """Писать только музыкальные ключи — остальное не трогаем."""
+        settings = load_settings()
+        settings["music_on"] = self.music_on
+        settings["melody"] = self.melody
+        save_settings(settings)
 
     # ------------------------------------------------------------- геометрия
 
@@ -249,7 +420,7 @@ class GameScene:
             self.message = "Партия завершена"
         elif not self.disconnected and not self.bot_pending:
             who = "чёрных" if self.game.turn == BLACK else "белых"
-            self.message = f"Ход {who} ({self.game.move_number})"
+            self.message = f"Ход {who} #{self.game.move_number}"
 
     def _bot_move(self) -> None:
         move = choose_move(self.game, self.config.difficulty, rng=self.rng)
@@ -348,6 +519,10 @@ class GameScene:
         if event.type == pygame.MOUSEMOTION:
             point = self._pixel_to_point(event.pos)
             self.hover = point if point and self._human_turn() else None
+            for btn in self.buttons.values():
+                btn.hovered = btn.rect.collidepoint(event.pos)
+            self.music_hover = self.music_rect.collidepoint(event.pos)
+            self.melody_hover = self.melody_rect.collidepoint(event.pos)
             return
         if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1:
             return
@@ -358,6 +533,12 @@ class GameScene:
             if btn.handle(event):
                 self._on_button(key)
                 return
+        if self.music_rect.collidepoint(event.pos):
+            self._toggle_music()
+            return
+        if self.melody_rect.collidepoint(event.pos):
+            self._next_melody()
+            return
         if self._human_turn():
             point = self._pixel_to_point(event.pos)
             if point is not None:
@@ -541,8 +722,12 @@ class GameScene:
                                          cell * 0.46,
                                          0 if value == BLACK else 1)
         rect = self._board_rect()
+        # свечение крайних камней обрезаем телом доски (с зазором от рамки),
+        # иначе ореол на большой клетке (9×9) залезает на неоновое обрамление
+        surf.set_clip(rect.inflate(-4, -4))
         surf.blit(self._stones_surf,
                   (rect.left - self._stones_pad, rect.top - self._stones_pad))
+        surf.set_clip(None)
 
     def _draw_panel(self, surf) -> None:
         x = theme.WINDOW_W - theme.PANEL_W
@@ -552,13 +737,10 @@ class GameScene:
                          (x + 1, theme.WINDOW_H), 2)
         pygame.draw.line(surf, (10, 40, 46), (x + 3, 0),
                          (x + 3, theme.WINDOW_H))
-        cx = x + theme.PANEL_W // 2
-        theme.draw_text(surf, f"{self.game.size}×{self.game.size}, коми {self.game.komi:g}",
-                        (cx, 22), 19, theme.TEXT_DIM, center=True)
-        self._draw_player_card(surf, BLACK, (x + 20, 56, theme.PANEL_W - 40, 88))
-        self._draw_player_card(surf, WHITE, (x + 20, 152, theme.PANEL_W - 40, 88))
-        status_color = theme.TEXT if not self.game.is_over else theme.NEON_AMBER
-        theme.draw_text(surf, self.message, (cx, 256), 18, status_color, center=True)
+        self._draw_status_tile(surf, self.status_rect)
+        self._draw_player_tile(surf, BLACK, self.player_rects[BLACK])
+        self._draw_player_tile(surf, WHITE, self.player_rects[WHITE])
+        self._draw_button_block(surf)
         self.buttons["save"].set_enabled(bool(self.game.records))
         self.buttons["resign"].set_enabled(not self.game.is_over)
         self.buttons["pass"].set_enabled(self._human_turn())
@@ -571,29 +753,83 @@ class GameScene:
         self.buttons["hint"].set_enabled(self._human_turn())
         for btn in self.buttons.values():
             btn.draw(surf)
+        menu_art.draw_music_icon(surf, self.music_rect, self.music_on,
+                                 self.music_hover)
+        menu_art.draw_melody_icon(surf, self.melody_rect, self.melody,
+                                  self.melody_hover)
 
-    def _draw_player_card(self, surf, color, rect) -> None:
+    def _draw_button_block(self, surf) -> None:
+        """Отдельная плитка-пульт под сеткой кнопок-пиктограмм 3×2."""
+        rect = self.button_block_rect
+        pygame.draw.rect(surf, (12, 14, 26), rect, border_radius=12)
+        pygame.draw.rect(surf, theme.BORDER, rect, 1, border_radius=12)
+
+    def _draw_player_tile(self, surf, color, rect) -> None:
+        """Тайл игрока в полосе из двух: камень, счёт пленных, часы.
+
+        Чей ход — подсвечен неоновой рамкой цвета камня; без текстовых
+        подписей — роль играют сам камень и цвет свечения.
+        """
         rect = pygame.Rect(rect)
         active = self.game.turn == color and not self.game.is_over
         glow = theme.NEON_CYAN if color == BLACK else theme.NEON_MAGENTA
         pygame.draw.rect(surf, (26, 29, 48) if active else (14, 16, 30),
                          rect, border_radius=10)
-        if active:
-            pygame.draw.rect(surf, glow, rect, 2, border_radius=10)
-        else:
-            pygame.draw.rect(surf, theme.BORDER, rect, 1, border_radius=10)
-        name = self.config.black_name if color == BLACK else self.config.white_name
-        theme.draw_text(surf, name, (rect.left + 46, rect.top + 12), 20, theme.TEXT)
-        menu_art.draw_stone(surf, rect.left + 24, rect.top + 26, 12,
+        pygame.draw.rect(surf, glow if active else theme.BORDER, rect,
+                         2 if active else 1, border_radius=10)
+        menu_art.draw_stone(surf, rect.centerx, rect.top + 68, 17,
                             0 if color == BLACK else 1,
-                            glow_alpha=40 if active else 0)
-        theme.draw_text(surf, f"Снято: {self.game.captures[color]}",
-                        (rect.left + 46, rect.top + 46), 17, theme.TEXT_DIM)
+                            glow_alpha=50 if active else 0)
+        # большое число пленных камней, под ним — подпись со склонением
+        n = self.game.captures[color]
+        theme.draw_text(surf, str(n), (rect.centerx, rect.top + 116), 30,
+                        glow, bold=True, center=True)
+        theme.draw_text(surf, _captives_caption(n),
+                        (rect.centerx, rect.top + 148), 12, theme.TEXT_DIM,
+                        center=True)
         if self.timer:
             clock = self.timer.clocks[color]
             tcolor = theme.NEON_AMBER if clock.in_byo_yomi else theme.TEXT
-            img = theme.font(22, True).render(clock.format(), True, tcolor)
-            surf.blit(img, img.get_rect(topright=(rect.right - 14, rect.top + 12)))
+            img = theme.font(18, True).render(clock.format(), True, tcolor)
+            surf.blit(img, img.get_rect(topright=(rect.right - 12,
+                                                  rect.top + 12)))
+
+    def _draw_status_tile(self, surf, rect) -> None:
+        """Верхний тайл панели: рамка-«линия» магентой, как разделитель.
+
+        Сообщение о ходе отцентровано (до двух строк); при завершении
+        партии рамка становится янтарной.
+        """
+        rect = pygame.Rect(rect)
+        pygame.draw.rect(surf, (14, 16, 30), rect, border_radius=10)
+        border = theme.NEON_AMBER if self.game.is_over else theme.NEON_MAGENTA
+        pygame.draw.rect(surf, border, rect, 2, border_radius=10)
+        color = theme.TEXT if not self.game.is_over else theme.NEON_AMBER
+        lines = self._message_lines(self.message, rect.width - 32)
+        # первая строка — всегда на одном уровне с однострочными сообщениями
+        y = rect.top + 30
+        for line in lines:
+            theme.draw_text(surf, line, (rect.centerx, y), 16, color,
+                            center=True)
+            y += 20
+
+    def _message_lines(self, text: str, width: int) -> list[str]:
+        """Одна строка, если влезает, иначе перенос по словам (максимум две)."""
+        f = theme.font(16)
+        if f.size(text)[0] <= width:
+            return [text]
+        lines: list[str] = []
+        cur = ""
+        for word in text.split():
+            trial = f"{cur} {word}".strip()
+            if cur and f.size(trial)[0] > width:
+                lines.append(cur)
+                cur = word
+            else:
+                cur = trial
+        if cur:
+            lines.append(cur)
+        return lines[:2]
 
     def _result_text(self) -> str:
         res = self.game.result or "?"

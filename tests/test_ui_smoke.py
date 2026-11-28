@@ -437,3 +437,125 @@ def test_samurai_meditate_while_bot_thinks(screen):
     scene.handle([], 0.016)
     assert scene.bot_pending
     assert scene._samurai[scene.config.bot_color].animation == "meditate"
+
+
+def test_game_scene_music_icons_synced_with_menu(screen):
+    """Иконки музыки/мелодии в партии — те же настройки, что в меню."""
+    from gofighter.ui import chiptune
+
+    menu_scene = MenuScene()
+    game = _hotseat_scene()
+    # начальное состояние совпадает с настройками меню
+    assert game.music_on == menu_scene.music_on
+    assert game.melody == menu_scene.melody
+    # иконки в правом нижнем углу панели, нота левее динамика
+    assert game.music_rect.bottomright == (theme.WINDOW_W - 18,
+                                           theme.WINDOW_H - 18)
+    assert game.melody_rect.right + 12 == game.music_rect.left
+    # клик по ноте крутит мелодию и пишет настройку — меню её подхватит
+    start = game.melody
+    click(game, game.melody_rect.center)
+    assert game.melody == (start + 1) % chiptune.theme_count()
+    assert chiptune.theme_index() == game.melody
+    assert MenuScene().melody == game.melody
+    # клик по динамику выключает музыку — и в новой сцене меню тоже
+    click(game, game.music_rect.center)
+    assert game.music_on is False
+    assert MenuScene().music_on is False
+    click(game, game.music_rect.center)
+    assert game.music_on is True
+    # отрисовка с наведением на обе иконки
+    move(game, game.music_rect.center)
+    move(game, game.melody_rect.center)
+    game.draw(screen)
+
+
+def test_game_scene_panel_layout(screen):
+    """Дашборд панели: статус сверху, игроки полосой, кнопки блоком 3×2."""
+    scene = _hotseat_scene()
+    # статус — самый верхний тайл
+    assert scene.status_rect.top == 20
+    assert scene.status_rect.bottom < scene.player_rects[BLACK].top
+    # игроки — два тайла в одной полосе, рядом, без подписей цвета
+    br, wr = scene.player_rects[BLACK], scene.player_rects[WHITE]
+    assert br.top == wr.top and br.height == wr.height
+    assert wr.left - br.right == 12
+    # кнопки — отдельный блок-пульт, три в ряд, два ряда
+    cells = [b.rect for b in scene.buttons.values()]
+    assert all(scene.button_block_rect.contains(c) for c in cells)
+    rows = sorted({c.top for c in cells})
+    assert len(rows) == 2
+    for top in rows:
+        row = [c for c in cells if c.top == top]
+        assert len(row) == 3
+        row.sort(key=lambda c: c.left)
+        assert row[1].left - row[0].right == 10 \
+            == row[2].left - row[1].right
+    # ховер пиктограмм и отрисовка блока
+    move(scene, scene.buttons["hint"].rect.center)
+    scene.draw(screen)
+    assert scene.buttons["hint"].hovered
+
+
+def test_game_scene_resumes_menu_music(screen, monkeypatch):
+    """Включённая в меню музыка продолжает играть в окне партии."""
+    from gofighter.ui import chiptune
+
+    calls = []
+    monkeypatch.setattr(chiptune, "play_theme", lambda: calls.append(1))
+    _hotseat_scene()  # music_on по умолчанию True
+    assert calls, "тема должна запуститься при входе в партию"
+
+
+def test_captives_caption_inflection():
+    from gofighter.ui.game_scene import _captives_caption
+
+    assert _captives_caption(0) == "пленных"
+    assert _captives_caption(1) == "пленный"
+    assert _captives_caption(2) == "пленных"
+    assert _captives_caption(4) == "пленных"
+    assert _captives_caption(5) == "пленных"
+    assert _captives_caption(11) == "пленных"
+    assert _captives_caption(21) == "пленный"
+    assert _captives_caption(101) == "пленный"
+
+
+def test_music_survives_game_start(screen, monkeypatch):
+    """Меню не глушит тему при старте: GameScene создан раньше on_leave."""
+    from gofighter.ui import chiptune
+
+    stops = []
+    monkeypatch.setattr(chiptune, "stop_theme", lambda: stops.append(1))
+    scene = MenuScene()
+    scene._start()      # создаёт GameScene — внутри __init__'а зовёт play_theme
+    scene.on_leave()    # app.py зовёт после создания новой сцены
+    assert stops == []  # пауза тут навсегда гасила бы музыку в партии
+    assert isinstance(scene.next, GameScene)
+
+
+def test_status_move_number_format(screen):
+    scene = _hotseat_scene()
+    assert scene.message == "Чёрные ходят"
+    scene._try_local_play(Point(4, 4))
+    assert scene.message == "Ход белых #2"
+    scene._try_local_play(Point(3, 3))
+    assert scene.message == "Ход чёрных #3"
+
+
+def test_edge_stone_glow_stays_inside_board(screen):
+    """Свечение крайнего камня не залезает на рамку за доской."""
+    empty = _hotseat_scene()
+    surf_empty = pygame.Surface((theme.WINDOW_W, theme.WINDOW_H))
+    empty.draw(surf_empty)
+
+    scene = _hotseat_scene()
+    scene._try_local_play(Point(4, 0))  # чёрный камень у левого края
+    scene.handle([], 0.016)
+    surf = pygame.Surface((theme.WINDOW_W, theme.WINDOW_H))
+    scene.draw(surf)
+
+    rect = scene._board_rect()
+    _, cy = scene._point_center(Point(4, 0))
+    for dx in (-6, -10, -14):  # между телом доски и рамкой — чисто
+        x = rect.left + dx
+        assert surf.get_at((x, int(cy))) == surf_empty.get_at((x, int(cy)))

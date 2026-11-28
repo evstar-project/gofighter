@@ -218,7 +218,10 @@ class MenuScene:
         chiptune.play_theme()
 
     def on_leave(self) -> None:
-        chiptune.stop_theme()
+        # тему не глушим: включённая музыка продолжает играть в партии.
+        # Порядок в app.py такой, что сцена создана раньше on_leave старой —
+        # пауза тут навсегда гасила бы музыку при старте игры.
+        pass
 
     # ------------------------------------------------------------- построение
 
@@ -804,55 +807,14 @@ class MenuScene:
             pygame.draw.line(surf, color, (cx + 3, cy + dy), (cx + 9, cy + dy))
 
     def _draw_music_button(self, surf) -> None:
-        """Динамик с волнами / перечёркнутый — переключатель темы.
-        Границы и подложка видны только при наведении."""
-        rect = self.music_rect
-        hovered = getattr(self, "music_hover", False)
-        if hovered:
-            pygame.draw.rect(surf, theme.MENU_PANEL, rect, border_radius=9)
-            pygame.draw.rect(surf, theme.NEON_MAGENTA, rect, 1,
-                             border_radius=9)
-        cx, cy = rect.center
-        color = theme.NEON_CYAN if self.music_on else theme.TEXT_DIM
-        # корпус: кубик слева + раструб
-        pygame.draw.rect(surf, color, (cx - 10, cy - 3, 4, 6))
-        pygame.draw.polygon(surf, color,
-                            [(cx - 6, cy - 5), (cx - 6, cy + 5),
-                             (cx + 1, cy + 9), (cx + 1, cy - 9)])
-        if self.music_on:
-            # две волны справа
-            pygame.draw.arc(surf, color, (cx + 4, cy - 4, 7, 8),
-                            -math.pi / 2, math.pi / 2, 1)
-            pygame.draw.arc(surf, color, (cx + 5, cy - 7, 11, 14),
-                            -math.pi / 2, math.pi / 2, 1)
-        else:
-            # крест поверх места волн
-            pygame.draw.line(surf, theme.NEON_MAGENTA,
-                             (cx + 5, cy - 6), (cx + 15, cy + 6), 2)
-            pygame.draw.line(surf, theme.NEON_MAGENTA,
-                             (cx + 15, cy - 6), (cx + 5, cy + 6), 2)
+        """Динамик с волнами / перечёркнутый — переключатель темы."""
+        menu_art.draw_music_icon(surf, self.music_rect, self.music_on,
+                                 getattr(self, "music_hover", False))
 
     def _draw_melody_button(self, surf) -> None:
-        """Нота — переключение мелодии темы (цикл по chiptune.THEMES).
-        Панель и рамка видны только при наведении — как у музыки и языка."""
-        rect = self.melody_rect
-        hovered = getattr(self, "melody_hover", False)
-        if hovered:
-            pygame.draw.rect(surf, theme.MENU_PANEL, rect, border_radius=9)
-            pygame.draw.rect(surf, theme.NEON_MAGENTA, rect, 1,
-                             border_radius=9)
-        color = theme.NEON_CYAN  # как у соседей в группе: Ru и динамик
-        cx, cy = rect.center
-        # восьмушка: головка, стебель и треугольный флажок вправо
-        pygame.draw.ellipse(surf, color, (cx - 10, cy + 1, 11, 8))
-        pygame.draw.line(surf, color, (cx + 1, cy + 4), (cx + 1, cy - 10), 2)
-        pygame.draw.polygon(surf, color,
-                            [(cx + 1, cy - 10), (cx + 11, cy - 7),
-                             (cx + 1, cy - 2)])
-        # номер выбранной мелодии — мелкий бейдж в углу
-        badge = theme.font(10, True).render(str(self.melody + 1), True, color)
-        surf.blit(badge, badge.get_rect(right=rect.right - 4,
-                                        bottom=rect.bottom - 3))
+        """Нота — переключение мелодии темы (цикл по chiptune.THEMES)."""
+        menu_art.draw_melody_icon(surf, self.melody_rect, self.melody,
+                                  getattr(self, "melody_hover", False))
 
     def _draw_lang_button(self, surf) -> None:
         """Заготовка переключателя языка: по клику меняет Ru/En.

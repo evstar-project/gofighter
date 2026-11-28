@@ -76,6 +76,58 @@ def draw_stone(surf: pygame.Surface, x: float, y: float, r: float,
     draw_stone_body(surf, x, y, r, color)
 
 
+def _draw_icon_frame(surf: pygame.Surface, rect: pygame.Rect,
+                     hovered: bool) -> None:
+    """Подложка и рамка иконки-кнопки — видны только при наведении."""
+    if hovered:
+        pygame.draw.rect(surf, theme.MENU_PANEL, rect, border_radius=9)
+        pygame.draw.rect(surf, theme.NEON_MAGENTA, rect, 1, border_radius=9)
+
+
+def draw_music_icon(surf: pygame.Surface, rect: pygame.Rect, on: bool,
+                    hovered: bool) -> None:
+    """Динамик с волнами / перечёркнутый — переключатель музыки.
+    Общая для меню и игровой сцены, состояние хранится в настройках."""
+    _draw_icon_frame(surf, rect, hovered)
+    cx, cy = rect.center
+    color = theme.NEON_CYAN if on else theme.TEXT_DIM
+    # корпус: кубик слева + раструб
+    pygame.draw.rect(surf, color, (cx - 10, cy - 3, 4, 6))
+    pygame.draw.polygon(surf, color,
+                        [(cx - 6, cy - 5), (cx - 6, cy + 5),
+                         (cx + 1, cy + 9), (cx + 1, cy - 9)])
+    if on:
+        # две волны справа
+        pygame.draw.arc(surf, color, (cx + 4, cy - 4, 7, 8),
+                        -math.pi / 2, math.pi / 2, 1)
+        pygame.draw.arc(surf, color, (cx + 5, cy - 7, 11, 14),
+                        -math.pi / 2, math.pi / 2, 1)
+    else:
+        # крест поверх места волн
+        pygame.draw.line(surf, theme.NEON_MAGENTA,
+                         (cx + 5, cy - 6), (cx + 15, cy + 6), 2)
+        pygame.draw.line(surf, theme.NEON_MAGENTA,
+                         (cx + 15, cy - 6), (cx + 5, cy + 6), 2)
+
+
+def draw_melody_icon(surf: pygame.Surface, rect: pygame.Rect, index: int,
+                     hovered: bool) -> None:
+    """Нота — переключение мелодии темы (цикл по chiptune.THEMES).
+    Номер мелодии — мелкий бейдж в углу; общая для меню и игровой сцены."""
+    _draw_icon_frame(surf, rect, hovered)
+    color = theme.NEON_CYAN  # как у соседей в группе: Ru и динамик
+    cx, cy = rect.center
+    # восьмушка: головка, стебель и треугольный флажок вправо
+    pygame.draw.ellipse(surf, color, (cx - 10, cy + 1, 11, 8))
+    pygame.draw.line(surf, color, (cx + 1, cy + 4), (cx + 1, cy - 10), 2)
+    pygame.draw.polygon(surf, color,
+                        [(cx + 1, cy - 10), (cx + 11, cy - 7),
+                         (cx + 1, cy - 2)])
+    badge = theme.font(10, True).render(str(index + 1), True, color)
+    surf.blit(badge, badge.get_rect(right=rect.right - 4,
+                                    bottom=rect.bottom - 3))
+
+
 class MenuArt:
     """Неоновая панорама: солнце с прорезями, город, сетка пола, доска Го."""
 
