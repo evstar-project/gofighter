@@ -286,12 +286,9 @@ class GameScene:
             rect = pygame.Rect(inner_x + col * (cw + gap),
                                inner_y + row * (ch + 14), cw, ch)
             self.buttons[key] = _IconButton(key, rect, label)
-        # Alt+Enter — в свободной полосе между тайлами игроков и пультом
+        # Alt+Enter — внизу у вертикальной черты, в ряд с иконками музыки
         fsw = 14 + 24 + 8 + theme.font(16).size("Alt+Enter")[0] + 14
-        self.fs_rect = pygame.Rect(0, 0, fsw, 36)
-        self.fs_rect.centerx = x + w // 2
-        band = self.button_block_rect.top - self.player_rects[BLACK].bottom
-        self.fs_rect.top = self.player_rects[BLACK].bottom + (band - 36) // 2
+        self.fs_rect = pygame.Rect(x, self.music_rect.top, fsw, 36)
 
     # ------------------------------------------------------ музыка (как в меню)
 
