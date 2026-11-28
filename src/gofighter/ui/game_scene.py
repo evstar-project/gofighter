@@ -240,10 +240,10 @@ class GameScene:
         tile_w = (w - 12) // 2
         self.player_rects = {
             BLACK: pygame.Rect(x, self.status_rect.bottom + TILE_GAP,
-                               tile_w, 200),
+                               tile_w, 160),
             WHITE: pygame.Rect(x + tile_w + 12,
                                self.status_rect.bottom + TILE_GAP,
-                               tile_w, 200),
+                               tile_w, 160),
         }
         self.button_block_rect = pygame.Rect(
             x, self.player_rects[BLACK].bottom + TILE_GAP, w, 226)
@@ -294,17 +294,21 @@ class GameScene:
 
     def _board_rect(self) -> pygame.Rect:
         side = min(theme.WINDOW_H - 60, theme.WINDOW_W - theme.PANEL_W - 50)
+        if self.game.size == 9:
+            side = int(side * 0.85)  # 9×9 — компактнее: камни мельче
         x = (theme.WINDOW_W - theme.PANEL_W - side) // 2
-        return pygame.Rect(x, 30, side, side)
+        return pygame.Rect(x, (theme.WINDOW_H - side) // 2, side, side)
 
     def _cell(self) -> float:
-        # cell = сторона/размер: с полем margin = cell/2 крайние камни
-        # целиком влезают в body и не задевают рамку
+        # шаг сетки: (размер - 1) клеток между линиями + поля по краям.
+        # У 9×9 камни крупные, полуклеточного поля мало — они касались
+        # магентового контура рамки, поэтому поле там целая клетка.
         rect = self._board_rect()
-        return rect.width / self.game.size
+        size = self.game.size
+        return rect.width / (size + 1 if size == 9 else size)
 
     def _margin(self) -> float:
-        return self._cell() / 2
+        return self._cell() if self.game.size == 9 else self._cell() / 2
 
     def _point_center(self, p: Point) -> tuple[float, float]:
         rect = self._board_rect()
@@ -343,7 +347,8 @@ class GameScene:
         try:
             self.game.play(point)
         except IllegalMoveError:
-            self.message = "Ход недопустим (занято, самоубийство или ко)"
+            # \n — чтобы причина в скобках ушла на вторую строку статуса
+            self.message = "Ход недопустим\n(занято, самоубийство или ко)"
             self._samurai[color].play("stop")
             return
         if self.config.mode == "net":
@@ -777,15 +782,16 @@ class GameScene:
                          rect, border_radius=10)
         pygame.draw.rect(surf, glow if active else theme.BORDER, rect,
                          2 if active else 1, border_radius=10)
-        menu_art.draw_stone(surf, rect.centerx, rect.top + 68, 17,
+        menu_art.draw_stone(surf, rect.centerx, rect.top + 44, 17,
                             0 if color == BLACK else 1,
                             glow_alpha=50 if active else 0)
-        # большое число пленных камней, под ним — подпись со склонением
+        # большое число пленных камней, под ним — подпись со склонением;
+        # оба прижаты к нижней кромке тайла
         n = self.game.captures[color]
-        theme.draw_text(surf, str(n), (rect.centerx, rect.top + 116), 30,
+        theme.draw_text(surf, str(n), (rect.centerx, rect.bottom - 52), 30,
                         glow, bold=True, center=True)
         theme.draw_text(surf, _captives_caption(n),
-                        (rect.centerx, rect.top + 148), 12, theme.TEXT_DIM,
+                        (rect.centerx, rect.bottom - 20), 12, theme.TEXT_DIM,
                         center=True)
         if self.timer:
             clock = self.timer.clocks[color]
@@ -814,21 +820,23 @@ class GameScene:
             y += 20
 
     def _message_lines(self, text: str, width: int) -> list[str]:
-        """Одна строка, если влезает, иначе перенос по словам (максимум две)."""
+        """Разбить на строки: явный \\n, затем перенос по словам (максимум две)."""
         f = theme.font(16)
-        if f.size(text)[0] <= width:
-            return [text]
         lines: list[str] = []
-        cur = ""
-        for word in text.split():
-            trial = f"{cur} {word}".strip()
-            if cur and f.size(trial)[0] > width:
+        for segment in text.split("\n"):
+            if f.size(segment)[0] <= width:
+                lines.append(segment)
+                continue
+            cur = ""
+            for word in segment.split():
+                trial = f"{cur} {word}".strip()
+                if cur and f.size(trial)[0] > width:
+                    lines.append(cur)
+                    cur = word
+                else:
+                    cur = trial
+            if cur:
                 lines.append(cur)
-                cur = word
-            else:
-                cur = trial
-        if cur:
-            lines.append(cur)
         return lines[:2]
 
     def _result_text(self) -> str:
