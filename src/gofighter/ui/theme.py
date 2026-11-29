@@ -102,6 +102,7 @@ class _FontCompat:
         self._font = ft.Font(path, size=max(1, size))
         if bold:
             self._font.style |= ft.STYLE_STRONG
+        self._widths: dict[str, int] = {}
 
     def render(self, text, antialias, color):
         surf, _ = self._font.render(str(text), fgcolor=tuple(color))
@@ -110,6 +111,21 @@ class _FontCompat:
     def size(self, text):
         rect = self._font.get_rect(str(text))
         return (rect.width, rect.height)
+
+    def size_fast(self, text: str) -> int:
+        """Ширина строки как сумма ширин символов.
+
+        get_rect на длинных строках растёт квадратично — один замер
+        1000-символьного кода WebRTC ~25 мс; сумма ширин символов линейна
+        и кэшируется по символам. Кернинг игнорируется — для переноса
+        в TextArea расхождение с get_rect — пара пикселей.
+        """
+        return sum(self._char_width(c) for c in text)
+
+    def _char_width(self, ch: str) -> int:
+        if ch not in self._widths:
+            self._widths[ch] = self.size(ch)[0]
+        return self._widths[ch]
 
 
 def font(size: int, bold: bool = False) -> _FontCompat:

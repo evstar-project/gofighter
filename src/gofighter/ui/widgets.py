@@ -72,25 +72,35 @@ class Button:
 
 
 def _wrap(text: str, font: pygame.font.Font, width: int) -> list[str]:
-    """Перенос слов; длинные неразрывные токены режутся посимвольно."""
+    """Перенос слов; длинные неразрывные токены режутся посимвольно.
+
+    Замеры — через size_fast (сумма ширин символов), а не get_rect:
+    коды WebRTC — неразрывные ~1000 символов, get_rect на них
+    квадратичный и просаживал отрисовку до «Не отвечает».
+    """
     lines: list[str] = []
     for raw in text.split("\n"):
         words = raw.split(" ")
         current = ""
         for word in words:
             candidate = word if not current else current + " " + word
-            if font.size(candidate)[0] <= width:
+            if font.size_fast(candidate) <= width:
                 current = candidate
                 continue
             if current:
                 lines.append(current)
                 current = ""
-            while font.size(word)[0] > width and word:
-                cut = len(word)
-                while cut > 1 and font.size(word[:cut])[0] > width:
-                    cut -= 1
-                lines.append(word[:cut])
-                word = word[cut:]
+            while font.size_fast(word) > width and word:
+                # бинарный поиск самого длинного префикса, влезающего в width
+                lo, hi = 1, len(word)
+                while lo < hi:
+                    mid = (lo + hi + 1) // 2
+                    if font.size_fast(word[:mid]) <= width:
+                        lo = mid
+                    else:
+                        hi = mid - 1
+                lines.append(word[:lo])
+                word = word[lo:]
             current = word
         lines.append(current)
     return lines or [""]
@@ -99,22 +109,31 @@ def _wrap(text: str, font: pygame.font.Font, width: int) -> list[str]:
 class TextArea:
     """Многострочное поле с переносом. Ввод, Ctrl+V, Ctrl+C."""
 
-    def __init__(self, rect, text: str = "", readonly: bool = False):
+    def __init__(self, rect, text: str = "", readonly: bool = False,
+                 font_size: int = 16):
         self.rect = pygame.Rect(rect)
         self.text = text
         self.readonly = readonly
+        self.font_size = font_size
 
     def draw(self, surf, focused: bool = False) -> None:
         pygame.draw.rect(surf, (26, 28, 36), self.rect, border_radius=6)
         pygame.draw.rect(
             surf, theme.ACCENT if focused else theme.BORDER, self.rect, 1, border_radius=6
         )
-        f = theme.font(16)
+        f = theme.font(self.font_size)
+        step = self.font_size + 4
         y = self.rect.top + 6
         for line in _wrap(self.text, f, self.rect.width - 14):
-            if y + 20 <= self.rect.bottom:
+            if y + step <= self.rect.bottom:
                 surf.blit(f.render(line, True, theme.TEXT), (self.rect.left + 7, y))
-            y += 20
+            y += step
+
+    def fit_height(self) -> None:
+        """Высота ровно под содержимое — без пустых строк снизу."""
+        f = theme.font(self.font_size)
+        n = len(_wrap(self.text, f, self.rect.width - 14))
+        self.rect.height = 12 + n * (self.font_size + 4)
 
     def handle(self, event, focused: bool) -> None:
         if not focused or self.readonly:
