@@ -97,6 +97,206 @@ def test_net_scene_long_code_fits_display(screen):
     scene.draw(screen)
 
 
+def test_text_area_wrap_respects_real_glyph_width(screen):
+    """Регрессия: size_fast игнорирует кернинг, отрисованные строки кода
+    были шире поля (~12px) и вылезали за рамку. После коррекции переноса
+    реальная ширина каждой строки — внутри поля."""
+    from gofighter.ui.widgets import TextArea
+
+    ta = TextArea((0, 0, 940, 132), readonly=True, font_size=11)
+    alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+    ta.text = (alphabet * 20)[:1020]
+    f = theme.font(11)
+    lines = ta._lines(f)
+    assert all(f.size(line)[0] <= ta.rect.width - 14 for line in lines)
+    assert ta._lines(f) is lines  # кэш: повторный запрос без пересчёта
+    ta.fit_height()
+    assert ta.rect.height == 12 + len(lines) * (ta.font_size + 4)
+    # отрисовка ничего не рисует правее внутренней границы поля:
+    # текст начинается в x=7 и не шире width-14, колонки от width-6
+    # до рамки (width-1) обязаны остаться заливкой
+    surf = pygame.Surface(ta.rect.size)
+    surf.fill((26, 28, 36))
+    ta.draw(surf)
+    for x in range(ta.rect.width - 6, ta.rect.width - 1):
+        for y in range(6, ta.rect.height - 6):  # вне дуг скругления рамки
+            assert surf.get_at((x, y)) == (26, 28, 36, 255)
+
+
+def test_net_scene_copy_code_by_ctrl_c_and_right_click(screen, monkeypatch):
+    """Показанный код копируется и горячими клавишами ОС: Ctrl+C вне поля
+    ввода и правый клик по полю кода. С фокусом в поле ввода Ctrl+C
+    работает со вводом, код друга не трогает."""
+    from gofighter.ui import net_scene
+    from gofighter.ui.common import GameConfig
+
+    copied: list[str] = []
+    monkeypatch.setattr(net_scene, "copy_to_clipboard",
+                        lambda t: copied.append(t) or True)
+    scene = net_scene.NetSetupScene(GameConfig())
+    scene._set_state("host_wait", "")
+    scene._show_code("X" * 1000)
+    copied.clear()  # показ кода сам копирует его — не предмет этого теста
+
+    ctrl_c = pygame.event.Event(pygame.KEYDOWN,
+                                {"key": pygame.K_c, "mod": pygame.KMOD_CTRL})
+    scene.handle([ctrl_c], 0.016)
+    assert copied == ["X" * 1000]
+    assert scene.status == "Код скопирован в буфер обмена"
+
+    right_click = pygame.event.Event(pygame.MOUSEBUTTONDOWN,
+                                     {"button": 3,
+                                      "pos": scene.code_display.rect.center})
+    scene.handle([right_click], 0.016)
+    assert copied == ["X" * 1000, "X" * 1000]
+
+    scene.focus = "input"  # Ctrl+C со вводом — код не перезаписывается
+    scene.handle([ctrl_c], 0.016)
+    assert copied == ["X" * 1000, "X" * 1000]
+
+    scene._set_state("choice", "")  # вне экрана кода ничего не копируется
+    scene.handle([ctrl_c], 0.016)
+    scene.handle([right_click], 0.016)
+    assert copied == ["X" * 1000, "X" * 1000]
+
+
+def test_copy_to_clipboard_retries_scrap_init(monkeypatch):
+    """Регрессия: app.py зовёт init_clipboard до создания окна, первая
+    попытка падает с «Invalid window» и буфер оставался мёртвым — кнопка
+    «Копировать код» ничего не копировала. Теперь init повторяется лениво."""
+    from gofighter.ui import widgets
+
+    monkeypatch.setattr(widgets, "_scrap_ready", False)
+    attempts: list[int] = []
+
+    def flaky_init():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise pygame.error("Invalid window")
+
+    puts: list[tuple] = []
+    monkeypatch.setattr(pygame.scrap, "init", flaky_init)
+    monkeypatch.setattr(pygame.scrap, "put",
+                        lambda kind, data: puts.append((kind, data)))
+    assert widgets.copy_to_clipboard("abc") is True
+    assert len(attempts) == 2  # упавшая попытка в app.py повторена лениво
+    assert puts == [(pygame.SCRAP_TEXT, b"abc")]
+    assert widgets.copy_to_clipboard("x") is True
+    assert len(attempts) == 2  # поднятый буфер init'у больше не нужен
+
+
+def test_net_scene_fields_follow_state_layout(screen):
+    """Поля кода занимают свои места в раскладке каждого экрана и не
+    перекрываются кнопками (гость до ответа, хост, гость с ответом)."""
+    from gofighter.ui import net_scene
+    from gofighter.ui.common import GameConfig
+
+    scene = net_scene.NetSetupScene(GameConfig())
+    for state, inp_y, disp_y, show_disp in (
+            ("guest_offer", net_scene._JOIN_INPUT_Y, net_scene._CODE_Y, False),
+            ("host_wait", net_scene._INPUT_Y, net_scene._CODE_Y, True),
+            ("guest_wait", net_scene._WAIT_INPUT_Y, net_scene._WAIT_CODE_Y, True)):
+        scene._set_state(state, "")
+        assert scene.code_input.rect.top == inp_y
+        assert scene.code_display.rect.top == disp_y
+        scene.draw(screen)
+        for btn in scene.buttons:
+            assert not scene.code_input.rect.colliderect(btn.rect)
+            if show_disp:  # поле кода на этом экране не показывается
+                assert not scene.code_display.rect.colliderect(btn.rect)
+
+
+def test_net_scene_autopastes_code_of_expected_kind(screen, monkeypatch):
+    """Код друга подставляется в поле сам, как только он скопирован;
+    подставляется только код ожидаемого типа (гость — offer, хост — answer),
+    свой показанный код игнорируется."""
+    from gofighter.net.p2p import pack_sdp
+    from gofighter.ui import net_scene
+    from gofighter.ui.common import GameConfig
+
+    offer = pack_sdp("v=0\r\na=setup:actpass\r\n")
+    answer = pack_sdp("v=0\r\na=setup:active\r\n")
+
+    def scene_with_clipboard(text, state):
+        monkeypatch.setattr(net_scene, "paste_from_clipboard", lambda: text)
+        scene = net_scene.NetSetupScene(GameConfig())
+        scene._set_state(state, "")
+        scene._clip_timer = net_scene._CLIPBOARD_POLL  # опрос на этом тике
+        scene.handle([], 0.01)
+        return scene
+
+    # гость: offer из буфера подставился, answer — нет
+    guest = scene_with_clipboard(offer, "guest_offer")
+    assert guest.code_input.text == offer
+    assert guest.status == "Код друга подставлен из буфера обмена"
+
+    guest2 = scene_with_clipboard(answer, "guest_offer")
+    assert guest2.code_input.text == ""
+
+    # хост: свой offer из буфера игнорируется, answer друга — подставляется
+    host = scene_with_clipboard(offer, "host_wait")
+    assert host.code_input.text == ""
+
+    host2 = scene_with_clipboard(answer, "host_wait")
+    assert host2.code_input.text == answer
+
+
+def test_net_scene_show_code_auto_copies(screen, monkeypatch):
+    """Показанный код сразу копируется в буфер: пользователю остаётся
+    только отправить его в мессенджер."""
+    from gofighter.ui import net_scene
+    from gofighter.ui.common import GameConfig
+
+    copied: list[str] = []
+    monkeypatch.setattr(net_scene, "copy_to_clipboard",
+                        lambda t: copied.append(t) or True)
+    scene = net_scene.NetSetupScene(GameConfig())
+    scene._set_state("host_wait", "")
+    scene._show_code("Y" * 1000)
+    assert copied == ["Y" * 1000]
+    assert scene.status == "Код уже в буфере обмена — отправьте его другу"
+
+
+def test_net_scene_paste_code_from_clipboard(screen, monkeypatch):
+    """Кнопка «Вставить из буфера» вставляет код друга в поле ввода —
+    и гостю (код предложения), и хосту (код-вет). Пустой буфер — статус,
+    поле не трогаем."""
+    from gofighter.ui import net_scene
+    from gofighter.ui.common import GameConfig
+
+    monkeypatch.setattr(net_scene, "paste_from_clipboard",
+                        lambda: "CODE-FROM-CLIP")
+    scene = net_scene.NetSetupScene(GameConfig())
+
+    def paste_button():
+        btns = [b for b in scene.buttons if b.text == "Вставить из буфера"]
+        assert len(btns) == 1
+        return btns[0]
+
+    # экран присоединения к другу: вставка кода предложения
+    scene._set_state("guest_offer", "")
+    btn = paste_button()
+    assert btn.rect.topright == (scene.code_input.rect.right, btn.rect.top)
+    click(scene, btn.rect.center)
+    assert scene.code_input.text == "CODE-FROM-CLIP"
+    assert scene.status == "Код вставлен из буфера обмена"
+
+    # пустой буфер: поле не затираем, сообщаем об этом
+    monkeypatch.setattr(net_scene, "paste_from_clipboard", lambda: "  ")
+    click(scene, btn.rect.center)
+    assert scene.code_input.text == "CODE-FROM-CLIP"
+    assert scene.status == "Буфер обмена пуст"
+
+    # экран хоста: та же кнопка вставляет код-ответ друга (дописывает,
+    # как Ctrl+V — поведение общее для обеих кнопок вставки)
+    monkeypatch.setattr(net_scene, "paste_from_clipboard",
+                        lambda: "ANSWER-CODE")
+    scene._set_state("host_wait", "")
+    click(scene, paste_button().rect.center)
+    assert scene.code_input.text == "CODE-FROM-CLIP" + "ANSWER-CODE"
+    scene.draw(screen)
+
+
 def test_menu_layout_draw_and_hover(screen):
     scene = MenuScene()
     # выход — иконка в правом верхнем углу

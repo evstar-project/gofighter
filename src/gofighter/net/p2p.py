@@ -38,6 +38,25 @@ def unpack_sdp(code: str) -> str:
     return zlib.decompress(base64.urlsafe_b64decode(code.strip().encode())).decode()
 
 
+def classify_code(code: str) -> str | None:
+    """Распознать тип упакованного SDP-кода: "offer", "answer" или None.
+
+    Предложение от ответа отличает атрибут a=setup DTLS: в offer —
+    actpass, в answer — active/passive. Используется сценой сетевой
+    игры: автоподстановка из буфера обмена принимает только код
+    ожидаемого типа (хост ждёт answer, гость — offer).
+    """
+    try:
+        sdp = unpack_sdp(code)
+    except Exception:
+        return None
+    if "a=setup:actpass" in sdp:
+        return "offer"
+    if "a=setup:active" in sdp or "a=setup:passive" in sdp:
+        return "answer"
+    return None
+
+
 class Peer:
     """Открытый (или открывающийся) канал данных.
 
@@ -78,12 +97,22 @@ class Peer:
         return state in ("failed", "closed") or self.closed
 
     def send(self, payload: dict) -> None:
-        if (
-            self.channel is not None
-            and not self.closed
-            and self.channel.readyState == "open"
-        ):
-            self.channel.send(json.dumps(payload))
+        """Отправить JSON-сообщение по каналу.
+
+        Зовётся из потока pygame, а aiortc потокобезопасен только со
+        стороны своего event loop — отправку ставим в очередь loop'а
+        peer'а (без этого данные зависали в bufferedAmount навсегда).
+        """
+        if self.channel is None or self.closed:
+            return
+        data = json.dumps(payload)
+        self._loop.call_soon_threadsafe(self._send_soon, data)
+
+    def _send_soon(self, data: str) -> None:
+        if (self.channel is not None
+                and not self.closed
+                and self.channel.readyState == "open"):
+            self.channel.send(data)
 
     def drain(self) -> list[dict]:
         out = []

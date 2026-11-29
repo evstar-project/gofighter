@@ -7,14 +7,36 @@ import pygame
 from . import theme
 
 
+_scrap_ready = False
+
+
+def _ensure_scrap() -> bool:
+    """Поднять подсистему буфера обмена.
+
+    pygame.scrap без созданного окна падает с «Invalid window», а
+    app.py зовёт init_clipboard до display.set_mode — первая попытка
+    легитимно неудачна, поэтому повторяем её лениво, при обращении.
+    """
+    global _scrap_ready
+    if _scrap_ready:
+        return True
+    for _ in range(2):  # однократный повтор — клик по кнопке должен сработать сразу
+        try:
+            pygame.scrap.init()
+        except pygame.error:
+            continue
+        _scrap_ready = True
+        return True
+    return False
+
+
 def init_clipboard() -> None:
-    try:
-        pygame.scrap.init()
-    except pygame.error:
-        pass
+    _ensure_scrap()
 
 
 def copy_to_clipboard(text: str) -> bool:
+    if not _ensure_scrap():
+        return False
     try:
         pygame.scrap.put(pygame.SCRAP_TEXT, text.encode("utf-8"))
         return True
@@ -23,15 +45,18 @@ def copy_to_clipboard(text: str) -> bool:
 
 
 def paste_from_clipboard() -> str:
+    if not _ensure_scrap():
+        return ""
     try:
         data = pygame.scrap.get(pygame.SCRAP_TEXT)
     except pygame.error:
         return ""
     if not data:
         return ""
+    # SDL отдаёт CF_UNICODETEXT с завершающим нулём — обрезаем
     if isinstance(data, bytes):
-        return data.decode("utf-8", "ignore")
-    return str(data)
+        return data.decode("utf-8", "ignore").rstrip("\x00")
+    return str(data).rstrip("\x00")
 
 
 class Button:
@@ -115,6 +140,34 @@ class TextArea:
         self.text = text
         self.readonly = readonly
         self.font_size = font_size
+        self._lines_key: tuple[str, int] | None = None
+        self._lines_cache: list[str] = []
+
+    def _lines(self, font) -> list[str]:
+        """Перенос под ширину поля — с кэшем по (текст, ширина).
+
+        size_fast игнорирует кернинг: отрисованная строка выходила
+        за правую границу поля (~12px на строке кода). Поэтому после
+        быстрого переноса хвосты строк добираются реальным замером
+        (get_rect), пока строка не влезает — пересчёт только при
+        смене текста, не каждый кадр."""
+        key = (self.text, self.rect.width)
+        if self._lines_key == key:
+            return self._lines_cache
+        limit = self.rect.width - 14
+        lines = _wrap(self.text, font, limit)
+        i = 0
+        while i < len(lines):
+            while len(lines[i]) > 1 and font.size(lines[i])[0] > limit:
+                tail = lines[i][-1]
+                lines[i] = lines[i][:-1]
+                if i + 1 == len(lines):
+                    lines.append("")
+                lines[i + 1] = tail + lines[i + 1]
+            i += 1
+        self._lines_key = key
+        self._lines_cache = lines
+        return lines
 
     def draw(self, surf, focused: bool = False) -> None:
         pygame.draw.rect(surf, (26, 28, 36), self.rect, border_radius=6)
@@ -124,7 +177,7 @@ class TextArea:
         f = theme.font(self.font_size)
         step = self.font_size + 4
         y = self.rect.top + 6
-        for line in _wrap(self.text, f, self.rect.width - 14):
+        for line in self._lines(f):
             if y + step <= self.rect.bottom:
                 surf.blit(f.render(line, True, theme.TEXT), (self.rect.left + 7, y))
             y += step
@@ -132,7 +185,7 @@ class TextArea:
     def fit_height(self) -> None:
         """Высота ровно под содержимое — без пустых строк снизу."""
         f = theme.font(self.font_size)
-        n = len(_wrap(self.text, f, self.rect.width - 14))
+        n = len(self._lines(f))
         self.rect.height = 12 + n * (self.font_size + 4)
 
     def handle(self, event, focused: bool) -> None:
