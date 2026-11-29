@@ -42,6 +42,31 @@ python -m gofighter
 gofighter
 ```
 
+## Готовая сборка Windows (без установки Python)
+
+Для тестировщиков: **[свежий релиз](https://github.com/evstar-project/gofighter/releases/latest)** —
+скачать `gofighter-windows.zip`, распаковать в отдельную папку, запустить `gofighter.exe`.
+Python и зависимости не нужны.
+
+Сборка производится автоматически из открытых исходников публичным GitHub Actions
+(лог сборки виден в описании релиза), поэтому скачанный файл можно проверить:
+
+- **Целостность**: в папке с zip выполнить `certutil -hashfile gofighter-windows.zip SHA256`
+  и сравнить с `SHA256SUMS.txt` из того же релиза.
+- **Антивирус**: если в описании релиза есть ссылка на отчёт VirusTotal — игра
+  проверена на нём.
+
+Windows SmartScreen может показать «Неизвестный издатель» — для opensource-сборок
+без платной кодоподписи это нормально: «Подробнее» → «Выполнить в любом случае».
+Сохранения партий появляются в папке `saves/` рядом с `gofighter.exe`.
+
+Сборка exe своими руками (результат — `dist/gofighter/`):
+
+```bash
+pip install -e ".[net]" pyinstaller
+pyinstaller gofighter.spec
+```
+
 ## Как играть по сети
 
 1. Оба игрока выбирают в меню режим **«По сети»**.
