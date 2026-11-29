@@ -5,6 +5,7 @@
 """
 
 import os
+import time
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 
@@ -47,6 +48,53 @@ def open_load_panel(scene):
     click(scene, scene.load_rect.center)
     for _ in range(20):  # докрутить анимацию выезда панели
         scene.handle([], 0.016)
+
+
+def test_wrap_long_unbroken_token_is_fast_and_correct(screen):
+    """Регрессия: перенос кода WebRTC (~1000 неразрывных символов) в TextArea.
+
+    Линейный посимвольный перебор в _wrap просаживал отрисовку до
+    секунд на кадр — окно висло с «Не отвечает» при создании сетевой игры.
+    """
+    from gofighter.ui.widgets import _wrap
+
+    f = theme.font(16)
+    width = 300
+    token = "A" * 2000  # как код-предложение: один длинный неразрывный токен
+    t0 = time.monotonic()
+    lines = _wrap(token, f, width)
+    assert time.monotonic() - t0 < 0.5  # было ~секунды
+    assert len(lines) > 1
+    assert "".join(lines) == token       # ничего не потерялось
+    assert all(f.size_fast(line) <= width for line in lines)
+
+
+def test_net_scene_long_code_fits_display(screen):
+    """Поле кода вмещает код WebRTC (~1000 символов) ровно в 8 строк без
+    обрезки, высота поля ввода ответа равна высоте поля кода, кнопки
+    не перекрывают поля (регрессия наложения «Копировать код» на подпись)."""
+    from gofighter.ui.common import GameConfig
+    from gofighter.ui.net_scene import NetSetupScene
+    from gofighter.ui.widgets import _wrap
+
+    scene = NetSetupScene(GameConfig())
+    scene._set_state("host_wait", "status")
+    alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+    scene._show_code((alphabet * 20)[:1020])  # типичная длина кода
+    f = theme.font(scene.code_display.font_size)
+    lines = _wrap(scene.code_display.text, f, scene.code_display.rect.width - 14)
+    assert len(lines) <= 8  # код помещается в 8 строк
+    step = scene.code_display.font_size + 4
+    # высота поля — ровно под содержимое, без пустых строк; ввод той же высоты
+    assert scene.code_display.rect.height == 12 + len(lines) * step
+    assert scene.code_input.rect.height == scene.code_display.rect.height
+    scene.draw(screen)
+    for btn in scene.buttons:
+        assert not scene.code_input.rect.colliderect(btn.rect)
+        assert not scene.code_display.rect.colliderect(btn.rect)
+    # экран гостя: ответ показывается в том же поле
+    scene._set_state("guest_wait", "status")
+    scene.draw(screen)
 
 
 def test_menu_layout_draw_and_hover(screen):

@@ -16,6 +16,23 @@ from .i18n import tr
 from .menu import load_settings
 from .widgets import Button, TextArea, copy_to_clipboard
 
+# Геометрия полей кода: код WebRTC ~1000 символов должен помещаться
+# ровно в 8 строк; ширина 940 и кегль 11 дают запас ~1100 символов.
+_CODE_FONT = 11
+_CODE_LINES = 8
+_CODE_W = 940
+_CODE_H = 12 + _CODE_LINES * (_CODE_FONT + 4)  # 132 — без пустых строк
+_CODE_Y = 222
+_COPY_Y = _CODE_Y + _CODE_H + 12          # 366
+_ANSWER_CAPTION_Y = _COPY_Y + 58          # 424
+_INPUT_Y = _ANSWER_CAPTION_Y + 24         # 448
+_ACTIONS_Y = _INPUT_Y + _CODE_H + 24      # 604
+
+
+def _code_x() -> int:
+    # логический размер окна меняется (fullscreen) — считаем на лету
+    return theme.WINDOW_W // 2 - _CODE_W // 2
+
 
 class NetSetupScene:
     def __init__(self, config: GameConfig):
@@ -28,18 +45,19 @@ class NetSetupScene:
         self.fut = None
         self.peer = None
         self.focus = None
-        cx = theme.WINDOW_W // 2
-        self.code_display = TextArea((cx - 330, 240, 660, 150), readonly=True)
-        self.code_input = TextArea((cx - 330, 430, 660, 110))
+        self.code_display = TextArea((_code_x(), _CODE_Y, _CODE_W, _CODE_H),
+                                     readonly=True, font_size=_CODE_FONT)
+        self.code_input = TextArea((_code_x(), _INPUT_Y, _CODE_W, _CODE_H))
         self._build()
 
     # ------------------------------------------------------------- кнопки
 
     def _build(self):
-        cx = theme.WINDOW_W // 2
         t = lambda key: tr(self.lang, key)  # noqa: E731 — короче в кнопках
+        x = _code_x()
         self.buttons = []
         if self.state == "choice":
+            cx = theme.WINDOW_W // 2
             self.buttons = [
                 Button((cx - 180, 300, 360, 52), t("net.create"), 22),
                 Button((cx - 180, 370, 360, 52), t("net.join"), 22),
@@ -47,26 +65,29 @@ class NetSetupScene:
             ]
         elif self.state in ("host_wait",):
             self.buttons = [
-                Button((cx - 330, 396, 200, 36), t("net.copy"), 18),
-                Button((cx - 330, 556, 200, 40), t("net.connect"), 20),
-                Button((cx + 130, 556, 200, 40), t("net.back"), 20),
+                Button((x, _COPY_Y, 200, 36), t("net.copy"), 18),
+                Button((x, _ACTIONS_Y, 200, 40), t("net.connect"), 20),
+                Button((x + _CODE_W - 200, _ACTIONS_Y, 200, 40), t("net.back"), 20),
             ]
         elif self.state == "guest_wait":
             self.buttons = [
-                Button((cx - 180, 396, 360, 36), t("net.copy_answer"), 18),
-                Button((cx - 180, 440, 360, 36), t("net.back"), 18),
+                Button((x, _COPY_Y, 240, 36), t("net.copy_answer"), 18),
+                Button((x + _CODE_W - 200, _COPY_Y, 200, 36), t("net.back"), 18),
             ]
         elif self.state == "no_aiortc":
             self.buttons = [Button((cx - 120, 380, 240, 44), t("net.back"), 20)]
 
     def _relayout(self) -> None:
         """Пересчитать геометрию после смены логического размера окна."""
-        cx = theme.WINDOW_W // 2
-        self.code_display = TextArea((cx - 330, 240, 660, 150),
+        disp_h = self.code_display.rect.height
+        inp_h = self.code_input.rect.height
+        self.code_display = TextArea((_code_x(), _CODE_Y, _CODE_W, _CODE_H),
                                      text=self.code_display.text,
-                                     readonly=True)
-        self.code_input = TextArea((cx - 330, 430, 660, 110),
+                                     readonly=True, font_size=_CODE_FONT)
+        self.code_display.rect.height = disp_h
+        self.code_input = TextArea((_code_x(), _INPUT_Y, _CODE_W, _CODE_H),
                                    text=self.code_input.text)
+        self.code_input.rect.height = inp_h
         self._build()
 
     def _set_state(self, state: str, status: str = "") -> None:
@@ -140,8 +161,8 @@ class NetSetupScene:
     def _build_guest_offer(self) -> None:
         cx = theme.WINDOW_W // 2
         self.buttons = [
-            Button((cx - 180, 556, 360, 44), tr(self.lang, "net.get_answer"), 20),
-            Button((cx - 180, 616, 360, 40), tr(self.lang, "net.back"), 20),
+            Button((cx - 180, _ACTIONS_Y, 360, 44), tr(self.lang, "net.get_answer"), 20),
+            Button((cx - 180, _ACTIONS_Y + 52, 360, 40), tr(self.lang, "net.back"), 20),
         ]
 
     def _poll_future(self) -> None:
@@ -156,14 +177,21 @@ class NetSetupScene:
             return
         if self.state == "creating_offer":
             code, self.peer = result
-            self.code_display.text = code
+            self._show_code(code)
             self._set_state("host_wait", tr(self.lang, "net.host_wait"))
         elif self.state in ("guest_offer", "guest_answer_pending"):
             code, self.peer = result
-            self.code_display.text = code
+            self._show_code(code)
             self._set_state("guest_wait", tr(self.lang, "net.guest_wait"))
         elif self.state == "host_connecting":
             self._start_host_game()
+
+    def _show_code(self, code: str) -> None:
+        """Показать код: высота поля — ровно под содержимое, без пустых
+        строк; поле ввода ответа той же высоты."""
+        self.code_display.text = code
+        self.code_display.fit_height()
+        self.code_input.rect.height = self.code_display.rect.height
 
     def _poll_setup_message(self) -> None:
         if self.state != "guest_wait" or not self.peer:
@@ -211,21 +239,21 @@ class NetSetupScene:
                             (cx, 285), 20, theme.NEON_AMBER, center=True)
         elif self.state == "guest_offer":
             theme.draw_text(surf, tr(self.lang, "net.friend_code"),
-                            (cx - 330, 410), 18, theme.TEXT_DIM)
+                            (_code_x(), _ANSWER_CAPTION_Y), 18, theme.TEXT_DIM)
             self.code_input.draw(surf, self.focus == "input")
         else:
             if self.state in ("host_wait", "guest_wait"):
                 caption = tr(self.lang, "net.your_code") \
                     if self.state == "host_wait" \
                     else tr(self.lang, "net.your_answer")
-                theme.draw_text(surf, caption, (cx - 330, 212), 18, theme.TEXT_DIM)
+                theme.draw_text(surf, caption, (_code_x(), 196), 18, theme.TEXT_DIM)
                 self.code_display.draw(surf)
             if self.state == "host_wait":
                 theme.draw_text(surf, tr(self.lang, "net.answer_input"),
-                                (cx - 330, 402), 18, theme.TEXT_DIM)
+                                (_code_x(), _ANSWER_CAPTION_Y), 18, theme.TEXT_DIM)
                 self.code_input.draw(surf, self.focus == "input")
         if self.status:
-            theme.draw_text(surf, self.status, (cx, 700), 19, theme.TEXT, center=True)
+            theme.draw_text(surf, self.status, (cx, 748), 19, theme.TEXT, center=True)
         for btn in self.buttons:
             btn.draw(surf)
 
